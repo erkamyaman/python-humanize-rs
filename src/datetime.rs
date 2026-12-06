@@ -1,0 +1,892 @@
+//! Python's `datetime.timedelta`, `datetime.date` and `datetime.datetime`, with the arithmetic,
+//! range errors and `strftime` humanize relies on. A naive datetime counts as UTC throughout.
+
+use std::cmp::Ordering;
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::str::FromStr;
+
+use crate::Error;
+
+const US_PER_SEC: i128 = 1_000_000;
+const US_PER_DAY: i128 = 86_400 * US_PER_SEC;
+const MAX_DAYS: i64 = 999_999_999;
+const MAX_ORDINAL: i64 = 3_652_059;
+const UNIX_EPOCH_ORDINAL: i64 = 719_163;
+
+const DAYS: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// A duration, as Python's `datetime.timedelta`: whole days, seconds (0 to 86399) and
+/// microseconds (0 to 999999), always normalized so only `days` is negative, within plus or minus
+/// 999,999,999 days.
+///
+/// ```
+/// use python_humanize_rs::TimeDelta;
+/// let d = TimeDelta::new(0, -1, 0).unwrap();
+/// assert_eq!((d.days(), d.seconds(), d.microseconds()), (-1, 86399, 0));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct TimeDelta {
+    days: i64,
+    seconds: i64,
+    microseconds: i64,
+}
+
+impl TimeDelta {
+    /// No time at all.
+    pub const ZERO: TimeDelta = TimeDelta {
+        days: 0,
+        seconds: 0,
+        microseconds: 0,
+    };
+
+    /// `timedelta(days=days, seconds=seconds, microseconds=microseconds)`, normalized. Fails as
+    /// Python does (`OverflowError`) past 999,999,999 days.
+    ///
+    /// ```
+    /// use python_humanize_rs::TimeDelta;
+    /// assert_eq!(TimeDelta::new(1, 90_000, 0).unwrap().days(), 2);
+    /// assert!(TimeDelta::new(1_000_000_000, 0, 0).is_err());
+    /// ```
+    pub fn new(days: i64, seconds: i64, microseconds: i64) -> Result<TimeDelta, Error> {
+        let us = i128::from(days) * US_PER_DAY
+            + i128::from(seconds) * US_PER_SEC
+            + i128::from(microseconds);
+        TimeDelta::from_micros(us)
+    }
+
+    /// `timedelta(seconds=seconds)` for a whole number of seconds.
+    ///
+    /// ```
+    /// use python_humanize_rs::TimeDelta;
+    /// assert_eq!(TimeDelta::from_secs(-1).unwrap().seconds(), 86399);
+    /// ```
+    pub fn from_secs(seconds: i64) -> Result<TimeDelta, Error> {
+        TimeDelta::from_micros(i128::from(seconds) * US_PER_SEC)
+    }
+
+    /// `timedelta(seconds=seconds)` for a float: rounded half-even to whole microseconds, as
+    /// Python does. NaN fails with `ValueError`, infinities and values past the range with
+    /// `OverflowError`, with Python's messages.
+    ///
+    /// ```
+    /// use python_humanize_rs::TimeDelta;
+    /// assert_eq!(TimeDelta::from_secs_f64(2.5e-6).unwrap().microseconds(), 2);
+    /// assert_eq!(TimeDelta::from_secs_f64(1.5e-6).unwrap().microseconds(), 2);
+    /// assert!(TimeDelta::from_secs_f64(f64::NAN).is_err());
+    /// ```
+    pub fn from_secs_f64(seconds: f64) -> Result<TimeDelta, Error> {
+        if seconds.is_nan() {
+            return Err(Error::InvalidValue(
+                "cannot convert float NaN to integer".into(),
+            ));
+        }
+        if seconds.is_infinite() {
+            return Err(Error::Overflow(
+                "cannot convert float infinity to integer".into(),
+            ));
+        }
+        let whole = seconds.trunc();
+        if whole.abs() >= 1e30 {
+            return Err(c_int_overflow());
+        }
+        let mut us = whole as i128 * US_PER_SEC;
+        let frac_us = (seconds - whole) * 1e6;
+        let frac_whole = frac_us.trunc();
+        us += frac_whole as i128;
+        let leftover = frac_us - frac_whole;
+        if leftover != 0.0 {
+            let mut rounded = leftover.round();
+            if (rounded - leftover).abs() == 0.5 {
+                // CPython rounds the leftover half to even on the whole microsecond total.
+                let odd = (us & 1) as f64;
+                rounded = 2.0 * ((leftover + odd) * 0.5).round() - odd;
+            }
+            us += rounded as i128;
+        }
+        TimeDelta::from_micros(us)
+    }
+
+    pub(crate) fn from_micros(us: i128) -> Result<TimeDelta, Error> {
+        let days = us.div_euclid(US_PER_DAY);
+        let rest = us.rem_euclid(US_PER_DAY);
+        if days > i128::from(i32::MAX) || days < i128::from(i32::MIN) {
+            return Err(c_int_overflow());
+        }
+        let days = days as i64;
+        if days.abs() > MAX_DAYS {
+            return Err(Error::Overflow(format!(
+                "days={days}; must have magnitude <= {MAX_DAYS}"
+            )));
+        }
+        Ok(TimeDelta {
+            days,
+            seconds: (rest / US_PER_SEC) as i64,
+            microseconds: (rest % US_PER_SEC) as i64,
+        })
+    }
+
+    pub(crate) fn total_micros(self) -> i128 {
+        i128::from(self.days) * US_PER_DAY
+            + i128::from(self.seconds) * US_PER_SEC
+            + i128::from(self.microseconds)
+    }
+
+    /// Whole days, negative for a negative duration.
+    pub fn days(self) -> i64 {
+        self.days
+    }
+
+    /// Seconds past the whole days, 0 to 86399.
+    pub fn seconds(self) -> i64 {
+        self.seconds
+    }
+
+    /// Microseconds past the whole seconds, 0 to 999999.
+    pub fn microseconds(self) -> i64 {
+        self.microseconds
+    }
+
+    /// `abs(delta)`: the same duration, never negative.
+    ///
+    /// ```
+    /// use python_humanize_rs::TimeDelta;
+    /// assert_eq!(TimeDelta::from_secs(-5).unwrap().abs(), TimeDelta::from_secs(5).unwrap());
+    /// ```
+    pub fn abs(self) -> TimeDelta {
+        let us = self.total_micros().abs();
+        TimeDelta::from_micros(us).unwrap_or(self)
+    }
+}
+
+fn c_int_overflow() -> Error {
+    Error::Overflow("Python int too large to convert to C int".into())
+}
+
+fn date_out_of_range() -> Error {
+    Error::Overflow("date value out of range".into())
+}
+
+fn is_leap(year: i64) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+fn days_in_month(year: i64, month: u8) -> u8 {
+    match month {
+        2 if is_leap(year) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+fn days_before_year(year: i64) -> i64 {
+    let y = year - 1;
+    y * 365 + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400)
+}
+
+fn days_before_month(year: i64, month: u8) -> i64 {
+    (1..month).map(|m| i64::from(days_in_month(year, m))).sum()
+}
+
+/// A calendar date, as Python's `datetime.date`: years 1 to 9999.
+///
+/// ```
+/// use python_humanize_rs::Date;
+/// let d = Date::new(2023, 11, 14).unwrap();
+/// assert_eq!(d.strftime("%a %b %d %Y"), "Tue Nov 14 2023");
+/// assert_eq!(d.to_string(), "2023-11-14");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Date {
+    year: i32,
+    month: u8,
+    day: u8,
+}
+
+impl Date {
+    /// `date(year, month, day)`, failing with Python's `ValueError` messages for a day that does
+    /// not exist.
+    ///
+    /// ```
+    /// use python_humanize_rs::Date;
+    /// assert_eq!(Date::new(2023, 2, 29).unwrap_err().to_string(), "day is out of range for month");
+    /// ```
+    pub fn new(year: i32, month: u32, day: u32) -> Result<Date, Error> {
+        if !(1..=9999).contains(&year) {
+            return Err(Error::InvalidValue(format!("year {year} is out of range")));
+        }
+        if !(1..=12).contains(&month) {
+            return Err(Error::InvalidValue("month must be in 1..12".into()));
+        }
+        let month = month as u8;
+        if day < 1 || day > u32::from(days_in_month(year.into(), month)) {
+            return Err(Error::InvalidValue("day is out of range for month".into()));
+        }
+        Ok(Date {
+            year,
+            month,
+            day: day as u8,
+        })
+    }
+
+    /// The year, 1 to 9999.
+    pub fn year(self) -> i32 {
+        self.year
+    }
+
+    /// The month, 1 to 12.
+    pub fn month(self) -> u32 {
+        self.month.into()
+    }
+
+    /// The day of the month, from 1.
+    pub fn day(self) -> u32 {
+        self.day.into()
+    }
+
+    /// `date.weekday()`: Monday is 0, Sunday 6.
+    ///
+    /// ```
+    /// use python_humanize_rs::Date;
+    /// assert_eq!(Date::new(2023, 11, 14).unwrap().weekday(), 1);
+    /// ```
+    pub fn weekday(self) -> u32 {
+        ((self.ordinal() + 6) % 7) as u32
+    }
+
+    /// `date.toordinal()`: 1 for January 1 of year 1.
+    pub(crate) fn ordinal(self) -> i64 {
+        let y = i64::from(self.year);
+        days_before_year(y) + days_before_month(y, self.month) + i64::from(self.day)
+    }
+
+    /// `date.fromordinal(n)`, `None` outside years 1 to 9999.
+    pub(crate) fn from_ordinal(n: i64) -> Option<Date> {
+        if !(1..=MAX_ORDINAL).contains(&n) {
+            return None;
+        }
+        let n = n - 1;
+        let (n400, n) = (n / 146_097, n % 146_097);
+        let (n100, n) = (n / 36_524, n % 36_524);
+        let (n4, n) = (n / 1_461, n % 1_461);
+        let (n1, n) = (n / 365, n % 365);
+        let mut year = n400 * 400 + n100 * 100 + n4 * 4 + n1 + 1;
+        if n1 == 4 || n100 == 4 {
+            year -= 1;
+            return Some(Date {
+                year: year as i32,
+                month: 12,
+                day: 31,
+            });
+        }
+        let mut rest = n;
+        let mut month = 1u8;
+        while rest >= i64::from(days_in_month(year, month)) {
+            rest -= i64::from(days_in_month(year, month));
+            month += 1;
+        }
+        Some(Date {
+            year: year as i32,
+            month,
+            day: rest as u8 + 1,
+        })
+    }
+
+    fn day_of_year(self) -> i64 {
+        days_before_month(self.year.into(), self.month) + i64::from(self.day)
+    }
+
+    /// `date.isocalendar()`: ISO year, week (1 to 53) and weekday (Monday 1 to Sunday 7).
+    fn iso_calendar(self) -> (i64, i64, i64) {
+        fn week1_monday(year: i64) -> i64 {
+            let first = days_before_year(year) + 1;
+            let weekday = (first + 6).rem_euclid(7);
+            let monday = first - weekday;
+            if weekday > 3 { monday + 7 } else { monday }
+        }
+        let mut year = i64::from(self.year);
+        let today = self.ordinal();
+        let mut monday = week1_monday(year);
+        let (mut week, mut day) = (
+            (today - monday).div_euclid(7),
+            (today - monday).rem_euclid(7),
+        );
+        if week < 0 {
+            year -= 1;
+            monday = week1_monday(year);
+            week = (today - monday).div_euclid(7);
+            day = (today - monday).rem_euclid(7);
+        } else if week >= 52 && today >= week1_monday(year + 1) {
+            year += 1;
+            week = 0;
+        }
+        (year, week + 1, day + 1)
+    }
+
+    /// `date.strftime(format)`: the C-locale (English) output, with hours, minutes and seconds
+    /// zero and `%z`/`%Z` empty. See [`DateTime::strftime`] for the directives.
+    pub fn strftime(self, format: &str) -> String {
+        strftime(self, (0, 0, 0, 0), None, format)
+    }
+
+    /// `date - date`.
+    fn days_between(self, other: Date) -> i64 {
+        self.ordinal() - other.ordinal()
+    }
+}
+
+impl std::ops::Sub for Date {
+    type Output = TimeDelta;
+
+    /// `date - date`: whole days between them.
+    fn sub(self, other: Date) -> TimeDelta {
+        TimeDelta {
+            days: self.days_between(other),
+            seconds: 0,
+            microseconds: 0,
+        }
+    }
+}
+
+impl fmt::Display for Date {
+    /// `str(date)`: `YYYY-MM-DD`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:04}-{:02}-{:02}", self.year, self.month, self.day)
+    }
+}
+
+impl FromStr for Date {
+    type Err = Error;
+
+    /// `date.fromisoformat(s)` for `YYYY-MM-DD`.
+    fn from_str(s: &str) -> Result<Date, Error> {
+        let invalid = || {
+            Error::InvalidValue(format!(
+                "Invalid isoformat string: {}",
+                crate::error::str_repr(s)
+            ))
+        };
+        let b = s.as_bytes();
+        if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+            return Err(invalid());
+        }
+        let num = |r: std::ops::Range<usize>| -> Result<u32, Error> {
+            let part = &s[r];
+            if part.bytes().all(|c| c.is_ascii_digit()) {
+                part.parse().map_err(|_| invalid())
+            } else {
+                Err(invalid())
+            }
+        };
+        Date::new(num(0..4)? as i32, num(5..7)?, num(8..10)?)
+    }
+}
+
+/// A point in time, as Python's `datetime.datetime`: naive, or with a fixed UTC offset. This crate
+/// treats local time as UTC, so a naive datetime is a UTC time.
+///
+/// ```
+/// use python_humanize_rs::DateTime;
+/// let t: DateTime = "2023-11-14T22:13:20+05:30".parse().unwrap();
+/// assert_eq!(t.to_naive_utc().unwrap().to_string(), "2023-11-14 16:43:20");
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct DateTime {
+    date: Date,
+    hour: u8,
+    minute: u8,
+    second: u8,
+    microsecond: u32,
+    offset: Option<i32>,
+}
+
+impl DateTime {
+    /// A naive `datetime(year, month, day, hour, minute, second, microsecond)`, failing with
+    /// Python's `ValueError` messages for fields out of range.
+    ///
+    /// ```
+    /// use python_humanize_rs::DateTime;
+    /// let t = DateTime::new(2023, 11, 14, 22, 13, 20, 0).unwrap();
+    /// assert_eq!(t.to_string(), "2023-11-14 22:13:20");
+    /// ```
+    pub fn new(
+        year: i32,
+        month: u32,
+        day: u32,
+        hour: u32,
+        minute: u32,
+        second: u32,
+        microsecond: u32,
+    ) -> Result<DateTime, Error> {
+        let date = Date::new(year, month, day)?;
+        if hour > 23 {
+            return Err(Error::InvalidValue("hour must be in 0..23".into()));
+        }
+        if minute > 59 {
+            return Err(Error::InvalidValue("minute must be in 0..59".into()));
+        }
+        if second > 59 {
+            return Err(Error::InvalidValue("second must be in 0..59".into()));
+        }
+        if microsecond > 999_999 {
+            return Err(Error::InvalidValue(
+                "microsecond must be in 0..999999".into(),
+            ));
+        }
+        Ok(DateTime {
+            date,
+            hour: hour as u8,
+            minute: minute as u8,
+            second: second as u8,
+            microsecond,
+            offset: None,
+        })
+    }
+
+    /// Midnight at the start of `date`, naive.
+    pub fn from_date(date: Date) -> DateTime {
+        DateTime {
+            date,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            microsecond: 0,
+            offset: None,
+        }
+    }
+
+    /// The same wall-clock time with a fixed UTC offset in seconds (`tzinfo=timezone(offset)`),
+    /// which must be strictly within a day.
+    ///
+    /// ```
+    /// use python_humanize_rs::DateTime;
+    /// let t = DateTime::new(2023, 11, 14, 22, 13, 20, 0).unwrap().with_offset(3600).unwrap();
+    /// assert_eq!(t.strftime("%z %Z"), "+0100 UTC+01:00");
+    /// ```
+    pub fn with_offset(self, offset_seconds: i32) -> Result<DateTime, Error> {
+        if offset_seconds.abs() >= 86_400 {
+            return Err(Error::InvalidValue(
+                "offset must be a timedelta strictly between -timedelta(hours=24) and timedelta(hours=24).".into(),
+            ));
+        }
+        Ok(DateTime {
+            offset: Some(offset_seconds),
+            ..self
+        })
+    }
+
+    /// The same wall-clock time without an offset.
+    pub fn naive(self) -> DateTime {
+        DateTime {
+            offset: None,
+            ..self
+        }
+    }
+
+    /// The current time from the system clock, as a naive UTC datetime.
+    pub fn now_utc() -> DateTime {
+        let us = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            Ok(d) => d.as_micros() as i128,
+            Err(e) => -(e.duration().as_micros() as i128),
+        };
+        let epoch = i128::from(UNIX_EPOCH_ORDINAL - 1) * US_PER_DAY;
+        DateTime::from_local_micros(epoch + us, None).unwrap_or_else(|| {
+            DateTime::from_date(Date {
+                year: 1970,
+                month: 1,
+                day: 1,
+            })
+        })
+    }
+
+    /// The date part.
+    pub fn date(self) -> Date {
+        self.date
+    }
+
+    /// The hour, 0 to 23.
+    pub fn hour(self) -> u32 {
+        self.hour.into()
+    }
+
+    /// The minute, 0 to 59.
+    pub fn minute(self) -> u32 {
+        self.minute.into()
+    }
+
+    /// The second, 0 to 59.
+    pub fn second(self) -> u32 {
+        self.second.into()
+    }
+
+    /// The microsecond, 0 to 999999.
+    pub fn microsecond(self) -> u32 {
+        self.microsecond
+    }
+
+    /// The UTC offset in seconds, `None` for a naive datetime.
+    pub fn offset(self) -> Option<i32> {
+        self.offset
+    }
+
+    /// Microseconds of wall-clock time since 0001-01-01 00:00, ignoring the offset.
+    fn local_micros(self) -> i128 {
+        i128::from(self.date.ordinal() - 1) * US_PER_DAY
+            + i128::from(
+                i64::from(self.hour) * 3600 + i64::from(self.minute) * 60 + i64::from(self.second),
+            ) * US_PER_SEC
+            + i128::from(self.microsecond)
+    }
+
+    /// Microseconds since 0001-01-01 00:00 UTC (a naive datetime counts as UTC).
+    pub(crate) fn utc_micros(self) -> i128 {
+        self.local_micros() - i128::from(self.offset.unwrap_or(0)) * US_PER_SEC
+    }
+
+    /// The date of this instant at UTC offset `offset` (seconds), `None` outside years 1 to 9999.
+    pub(crate) fn date_at_offset(self, offset: i32) -> Option<Date> {
+        let us = self.utc_micros() + i128::from(offset) * US_PER_SEC;
+        Some(DateTime::from_local_micros(us, None)?.date)
+    }
+
+    fn from_local_micros(us: i128, offset: Option<i32>) -> Option<DateTime> {
+        let ordinal = us.div_euclid(US_PER_DAY) + 1;
+        let date = Date::from_ordinal(i64::try_from(ordinal).ok()?)?;
+        let rest = us.rem_euclid(US_PER_DAY);
+        let secs = (rest / US_PER_SEC) as u32;
+        Some(DateTime {
+            date,
+            hour: (secs / 3600) as u8,
+            minute: (secs / 60 % 60) as u8,
+            second: (secs % 60) as u8,
+            microsecond: (rest % US_PER_SEC) as u32,
+            offset,
+        })
+    }
+
+    /// `datetime.fromtimestamp(value.timestamp())` with local time UTC: the same instant as a
+    /// naive UTC datetime (a naive datetime comes back unchanged). Fails with Python's
+    /// `ValueError` when that falls outside years 1 to 9999.
+    pub fn to_naive_utc(self) -> Result<DateTime, Error> {
+        if self.offset.is_none() {
+            return Ok(self);
+        }
+        let us = self.utc_micros();
+        DateTime::from_local_micros(us, None).ok_or_else(|| {
+            let year = if us < 0 { 0 } else { 10000 };
+            Error::InvalidValue(format!("year {year} is out of range"))
+        })
+    }
+
+    /// `self + delta`, failing as Python does (`OverflowError: date value out of range`)
+    /// outside years 1 to 9999. The offset is kept.
+    pub fn checked_add(self, delta: TimeDelta) -> Result<DateTime, Error> {
+        DateTime::from_local_micros(self.local_micros() + delta.total_micros(), self.offset)
+            .ok_or_else(date_out_of_range)
+    }
+
+    /// `self - delta`, failing as Python does (`OverflowError: date value out of range`)
+    /// outside years 1 to 9999.
+    ///
+    /// ```
+    /// use python_humanize_rs::{DateTime, TimeDelta};
+    /// let t = DateTime::new(2023, 11, 14, 22, 13, 20, 0).unwrap();
+    /// let far = TimeDelta::new(999_999_999, 0, 0).unwrap();
+    /// assert_eq!(t.checked_sub(far).unwrap_err().to_string(), "date value out of range");
+    /// ```
+    pub fn checked_sub(self, delta: TimeDelta) -> Result<DateTime, Error> {
+        DateTime::from_local_micros(self.local_micros() - delta.total_micros(), self.offset)
+            .ok_or_else(date_out_of_range)
+    }
+
+    /// `datetime.strftime(format)` in the C locale: `%a %A %w %d %b %B %m %y %Y %H %I %p %M %S
+    /// %f %z %Z %j %U %W %c %x %X %G %u %V %%`. Any other directive is copied as it is.
+    ///
+    /// ```
+    /// use python_humanize_rs::DateTime;
+    /// let t = DateTime::new(2023, 11, 4, 13, 2, 3, 45).unwrap();
+    /// assert_eq!(t.strftime("%c|%I %p|%f|%j"), "Sat Nov  4 13:02:03 2023|01 PM|000045|308");
+    /// ```
+    pub fn strftime(self, format: &str) -> String {
+        strftime(
+            self.date,
+            (self.hour, self.minute, self.second, self.microsecond),
+            Some(self.offset),
+            format,
+        )
+    }
+}
+
+impl std::ops::Sub for DateTime {
+    type Output = TimeDelta;
+
+    /// `datetime - datetime`, comparing the instants (a naive datetime counts as UTC).
+    fn sub(self, other: DateTime) -> TimeDelta {
+        let us = self.utc_micros() - other.utc_micros();
+        TimeDelta::from_micros(us).unwrap_or(TimeDelta::ZERO)
+    }
+}
+
+impl PartialEq for DateTime {
+    fn eq(&self, other: &Self) -> bool {
+        self.utc_micros() == other.utc_micros()
+    }
+}
+
+impl Eq for DateTime {}
+
+impl PartialOrd for DateTime {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for DateTime {
+    /// By instant, as Python compares aware datetimes (a naive datetime counts as UTC).
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.utc_micros().cmp(&other.utc_micros())
+    }
+}
+
+impl Hash for DateTime {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.utc_micros().hash(state);
+    }
+}
+
+impl fmt::Display for DateTime {
+    /// `str(datetime)`: `YYYY-MM-DD HH:MM:SS`, then `.ffffff` when there are microseconds and
+    /// the offset (`+HH:MM`) when there is one.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} {:02}:{:02}:{:02}",
+            self.date, self.hour, self.minute, self.second
+        )?;
+        if self.microsecond != 0 {
+            write!(f, ".{:06}", self.microsecond)?;
+        }
+        if let Some(offset) = self.offset {
+            f.write_str(&offset_text(offset, ":"))?;
+        }
+        Ok(())
+    }
+}
+
+impl From<Date> for DateTime {
+    fn from(date: Date) -> DateTime {
+        DateTime::from_date(date)
+    }
+}
+
+impl FromStr for DateTime {
+    type Err = Error;
+
+    /// `datetime.fromisoformat(s)` for what `isoformat()` writes: `YYYY-MM-DD`, then `T` or a
+    /// space and `HH:MM[:SS[.ffffff]]`, then `Z` or `+HH:MM[:SS]`.
+    fn from_str(s: &str) -> Result<DateTime, Error> {
+        let invalid = || {
+            Error::InvalidValue(format!(
+                "Invalid isoformat string: {}",
+                crate::error::str_repr(s)
+            ))
+        };
+        if s.len() < 10 || !s.is_char_boundary(10) {
+            return Err(invalid());
+        }
+        let date: Date = s[..10].parse().map_err(|e| match e {
+            Error::InvalidValue(m) if !m.starts_with("Invalid") => Error::InvalidValue(m),
+            _ => invalid(),
+        })?;
+        let rest = &s[10..];
+        if rest.is_empty() {
+            return Ok(DateTime::from_date(date));
+        }
+        let rest = rest
+            .strip_prefix('T')
+            .or_else(|| rest.strip_prefix(' '))
+            .ok_or_else(invalid)?;
+        let tz_at = rest.find(['+', '-', 'Z']).unwrap_or(rest.len());
+        let (time, tz) = rest.split_at(tz_at);
+        let (hms, frac) = match time.split_once('.') {
+            Some((hms, frac)) => (hms, Some(frac)),
+            None => (time, None),
+        };
+        let two = |p: &str| -> Result<u32, Error> {
+            if p.len() == 2 && p.bytes().all(|c| c.is_ascii_digit()) {
+                p.parse().map_err(|_| invalid())
+            } else {
+                Err(invalid())
+            }
+        };
+        let parts: Vec<&str> = hms.split(':').collect();
+        if parts.len() < 2 || parts.len() > 3 {
+            return Err(invalid());
+        }
+        let hour = two(parts[0])?;
+        let minute = two(parts[1])?;
+        let second = parts.get(2).map(|p| two(p)).transpose()?.unwrap_or(0);
+        let microsecond = match frac {
+            Some(f) if (1..=6).contains(&f.len()) && f.bytes().all(|c| c.is_ascii_digit()) => {
+                f.parse::<u32>().map_err(|_| invalid())? * 10u32.pow(6 - f.len() as u32)
+            }
+            Some(_) => return Err(invalid()),
+            None => 0,
+        };
+        let t = DateTime::new(
+            date.year,
+            date.month.into(),
+            date.day.into(),
+            hour,
+            minute,
+            second,
+            microsecond,
+        )?;
+        if tz.is_empty() {
+            return Ok(t);
+        }
+        if tz == "Z" {
+            return t.with_offset(0);
+        }
+        let sign = if tz.starts_with('-') { -1 } else { 1 };
+        let fields: Vec<&str> = tz[1..].split(':').collect();
+        if fields.len() < 2 || fields.len() > 3 {
+            return Err(invalid());
+        }
+        let mut offset = 0;
+        for (field, scale) in fields.iter().zip([3600, 60, 1]) {
+            offset += two(field)? as i32 * scale;
+        }
+        t.with_offset(sign * offset)
+    }
+}
+
+fn offset_text(offset: i32, sep: &str) -> String {
+    let sign = if offset < 0 { '-' } else { '+' };
+    let o = offset.unsigned_abs();
+    let mut out = format!("{sign}{:02}{sep}{:02}", o / 3600, o / 60 % 60);
+    if o % 60 != 0 {
+        out.push_str(&format!("{sep}{:02}", o % 60));
+    }
+    out
+}
+
+/// Formats a date with a time of day. `offset` is `None` for a `date` (no `%z`/`%Z` at all) and
+/// `Some(None)` for a naive datetime.
+fn strftime(
+    date: Date,
+    time: (u8, u8, u8, u32),
+    offset: Option<Option<i32>>,
+    format: &str,
+) -> String {
+    let (hour, minute, second, micro) = time;
+    let weekday = date.weekday() as usize;
+    let sunday_based = (weekday + 1) % 7;
+    let yday = date.day_of_year();
+    let year = date.year;
+    let mut out = String::with_capacity(format.len() + 16);
+    let mut chars = format.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        let Some(d) = chars.next() else {
+            out.push('%');
+            break;
+        };
+        let text = match d {
+            'a' => DAYS[weekday][..3].to_string(),
+            'A' => DAYS[weekday].to_string(),
+            'w' => sunday_based.to_string(),
+            'd' => format!("{:02}", date.day),
+            'e' => format!("{:>2}", date.day),
+            'b' => MONTHS[usize::from(date.month) - 1][..3].to_string(),
+            'B' => MONTHS[usize::from(date.month) - 1].to_string(),
+            'm' => format!("{:02}", date.month),
+            'y' => format!("{:02}", year % 100),
+            'Y' => format!("{year:04}"),
+            'H' => format!("{hour:02}"),
+            'I' => format!("{:02}", if hour % 12 == 0 { 12 } else { hour % 12 }),
+            'p' => (if hour < 12 { "AM" } else { "PM" }).to_string(),
+            'M' => format!("{minute:02}"),
+            'S' => format!("{second:02}"),
+            'f' => format!("{micro:06}"),
+            'z' => match offset {
+                Some(Some(o)) => offset_text(o, ""),
+                _ => String::new(),
+            },
+            'Z' => match offset {
+                Some(Some(0)) => "UTC".to_string(),
+                Some(Some(o)) => format!("UTC{}", offset_text(o, ":")),
+                _ => String::new(),
+            },
+            'j' => format!("{yday:03}"),
+            'U' => format!("{:02}", (yday - 1 + 7 - sunday_based as i64) / 7),
+            'W' => format!("{:02}", (yday - 1 + 7 - weekday as i64) / 7),
+            'c' => format!(
+                "{} {} {:>2} {hour:02}:{minute:02}:{second:02} {year:04}",
+                &DAYS[weekday][..3],
+                &MONTHS[usize::from(date.month) - 1][..3],
+                date.day
+            ),
+            'x' => format!("{:02}/{:02}/{:02}", date.month, date.day, year % 100),
+            'X' => format!("{hour:02}:{minute:02}:{second:02}"),
+            'G' => format!("{:04}", date.iso_calendar().0),
+            'u' => (weekday + 1).to_string(),
+            'V' => format!("{:02}", date.iso_calendar().1),
+            '%' => "%".to_string(),
+            other => format!("%{other}"),
+        };
+        out.push_str(&text);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ordinals_round_trip() {
+        for n in [1, 59, 60, 365, 366, 719_163, 738_838, MAX_ORDINAL] {
+            assert_eq!(Date::from_ordinal(n).unwrap().ordinal(), n);
+        }
+        assert_eq!(Date::new(1970, 1, 1).unwrap().ordinal(), UNIX_EPOCH_ORDINAL);
+        assert_eq!(Date::new(9999, 12, 31).unwrap().ordinal(), MAX_ORDINAL);
+    }
+
+    #[test]
+    fn iso_weeks() {
+        let d = Date::new(2023, 1, 1).unwrap();
+        assert_eq!(d.strftime("%G %V %u %U %W"), "2022 52 7 01 00");
+        let d = Date::new(1, 1, 5).unwrap();
+        assert_eq!(
+            d.strftime("%Y|%G|%j|%U|%W|%u|%V|%w"),
+            "0001|0001|005|00|01|5|01|5"
+        );
+    }
+}

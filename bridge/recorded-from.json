@@ -1,0 +1,27 @@
+{
+  "unit": "src/humanize_verify.py",
+  "files": 8,
+  "fingerprint": "2a8e24a304e77338",
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": true
+  },
+  "cases": 43911,
+  "cases_hash": "6d29cb825bcefd89",
+  "coverage": {
+    "lines": 133,
+    "reached": 132,
+    "files": [
+      {
+        "file": "src/humanize_verify.py",
+        "lines": 133,
+        "reached": 132,
+        "missed": "61"
+      }
+    ]
+  },
+  "generated": 43911,
+  "dropped": 0,
+  "inapplicable": 0
+}

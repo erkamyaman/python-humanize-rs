@@ -1,0 +1,18 @@
+[package]
+name = "python-humanize-rs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+description = "Python's humanize for Rust: file sizes, numbers, durations and dates in plain words, in 36 languages"
+repository = "https://github.com/erkamyaman/python-humanize-rs"
+keywords = ["humanize", "duration", "filesize", "i18n", "format"]
+categories = ["value-formatting", "internationalization", "date-and-time"]
+readme = "README.md"
+include = ["src/**/*.rs", "Cargo.toml", "README.md", "LICENSE"]
+
+[dependencies]
+
+[workspace]
+members = [".", "verify"]
+exclude = ["bridge"]
