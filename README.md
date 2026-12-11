@@ -49,6 +49,9 @@ assert_eq!(fr.naturalsize(3_000_000, &NaturalSizeOptions::default()).unwrap(), "
 assert_eq!(fr.intword(1_200_000_000, &IntWordOptions::default()).unwrap(), "1,2 milliards");
 ```
 
+> [!IMPORTANT]
+> **No crypto token.** This project has no coin or token, and never will. Any token using its name or mine (for example on pump.fun) is not mine: I did not create it, I don't endorse it, and I take no money from it. Don't buy it.
+
 ## The API
 
 - Every humanize function, with humanize's name: `naturalsize`, `intcomma`, `intword`,
