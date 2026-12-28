@@ -14,7 +14,7 @@ rounding, so a Rust service prints the same text as the Python one next to it.
 
 ```toml
 [dependencies]
-python-humanize-rs = "0.1"
+python-humanize-rs = { git = "https://github.com/erkamyaman/python-humanize-rs" }
 ```
 
 ```rust
@@ -73,7 +73,7 @@ assert_eq!(fr.intword(1_200_000_000, &IntWordOptions::default()).unwrap(), "1,2 
   `Error::python_exception()` gives the Python class and `Display` gives Python's message.
 - No `unsafe`, no dependencies.
 
-Full reference on [docs.rs](https://docs.rs/python-humanize-rs).
+For the full reference, run `cargo doc --open`.
 
 ## How it is checked
 
@@ -114,6 +114,35 @@ scripts/verify.sh
 ```
 
 CI runs both on every push. `scripts/record.sh` records the cases again from scratch.
+
+## Speed
+
+On the same inputs, python-humanize-rs is faster than humanize on 8 of 10 commonly used functions,
+2.05x faster by geometric mean. `intcomma` is about even and `intword` is a little slower.
+Nanoseconds per call, lower is better:
+
+| Function | Inputs | humanize | python-humanize-rs | Speedup |
+|---|---:|---:|---:|---:|
+| `precisedelta` | 2,288 | 6270 | 1311 | 4.78x |
+| `naturaltime` | 1,237 | 2072 | 469 | 4.42x |
+| `naturaldelta` | 2,283 | 904 | 266 | 3.40x |
+| `ordinal` | 335 | 458 | 185 | 2.48x |
+| `metric` | 2,429 | 744 | 337 | 2.21x |
+| `fractional` | 506 | 1822 | 910 | 2.00x |
+| `natural_list` | 10 | 216 | 137 | 1.58x |
+| `naturalsize` | 1,723 | 686 | 591 | 1.16x |
+| `intcomma` | 557 | 992 | 956 | 1.04x |
+| `intword` | 2,826 | 535 | 601 | 0.89x |
+
+- **What is compared:** Python calling humanize with Rust calling this crate. There is no Python
+  package, so a Python program does not get these numbers.
+- **Inputs:** the recorded English calls that return a value and whose arguments the typed API
+  takes. Both sides first check every answer against the recorded one.
+- **Timing:** 0.2 seconds of warm-up, then the fastest of 25 rounds of about 20 ms. Each side runs
+  5 times, taking turns, and the best is kept.
+- **Setup:** Apple M4, macOS. humanize 4.17.0 on Python 3.13.3, python-humanize-rs built in release
+  mode with rustc 1.100.0. Measured 2026-12-28.
+- **Re-run:** `bench/run.sh`.
 
 ## Where it differs
 

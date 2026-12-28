@@ -1,0 +1,11 @@
+[package]
+name = "humanize-bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+python-humanize-rs = { path = ".." }
+serde_json = "1"
+
+[workspace]
