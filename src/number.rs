@@ -4,6 +4,7 @@
 use std::cmp::Ordering;
 use std::fmt;
 use std::str::FromStr;
+use std::sync::OnceLock;
 
 use crate::pyfmt::{self, Arg, FmtArg};
 use crate::{Error, Locale};
@@ -1011,7 +1012,8 @@ impl Locale {
         };
         let prefix = if int.is_negative() { "-" } else { "" };
         let int = int.abs();
-        let powers: Vec<BigInt> = POWERS.iter().map(|&p| BigInt::pow10(p)).collect();
+        static TABLE: OnceLock<Vec<BigInt>> = OnceLock::new();
+        let powers = TABLE.get_or_init(|| POWERS.iter().map(|&p| BigInt::pow10(p)).collect());
         if int < powers[0] {
             return Ok(format!("{prefix}{int}"));
         }
