@@ -88,6 +88,16 @@ impl TimeDelta {
         TimeDelta::from_micros(i128::from(seconds) * US_PER_SEC)
     }
 
+    /// `timedelta(milliseconds=millis)`.
+    ///
+    /// ```
+    /// use python_humanize_rs::TimeDelta;
+    /// assert_eq!(TimeDelta::from_millis(1500).unwrap().microseconds(), 500_000);
+    /// ```
+    pub fn from_millis(millis: i64) -> Result<TimeDelta, Error> {
+        TimeDelta::from_micros(i128::from(millis) * 1000)
+    }
+
     /// `timedelta(seconds=seconds)` for a float: rounded half-even to whole microseconds, as
     /// Python does. NaN fails with `ValueError`, infinities and values past the range with
     /// `OverflowError`, with Python's messages.
@@ -1182,5 +1192,17 @@ mod tests {
                 format!("Invalid isoformat string: '{s}'")
             );
         }
+    }
+
+    #[test]
+    fn timedelta_from_millis() {
+        let d = TimeDelta::from_millis(1500).unwrap();
+        assert_eq!((d.seconds(), d.microseconds()), (1, 500_000));
+        let d = TimeDelta::from_millis(-2500).unwrap();
+        assert_eq!(
+            (d.days(), d.seconds(), d.microseconds()),
+            (-1, 86397, 500_000)
+        );
+        assert_eq!(TimeDelta::from_millis(0).unwrap(), TimeDelta::ZERO);
     }
 }
