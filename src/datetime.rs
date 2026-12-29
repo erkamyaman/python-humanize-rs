@@ -212,6 +212,13 @@ fn days_before_month(year: i64, month: u8) -> i64 {
     (1..month).map(|m| i64::from(days_in_month(year, m))).sum()
 }
 
+fn week1_monday(year: i64) -> i64 {
+    let first = days_before_year(year) + 1;
+    let weekday = (first + 6).rem_euclid(7);
+    let monday = first - weekday;
+    if weekday > 3 { monday + 7 } else { monday }
+}
+
 /// A calendar date, as Python's `datetime.date`: years 1 to 9999.
 ///
 /// ```
@@ -322,12 +329,6 @@ impl Date {
 
     /// `date.isocalendar()`: ISO year, week (1 to 53) and weekday (Monday 1 to Sunday 7).
     fn iso_calendar(self) -> (i64, i64, i64) {
-        fn week1_monday(year: i64) -> i64 {
-            let first = days_before_year(year) + 1;
-            let weekday = (first + 6).rem_euclid(7);
-            let monday = first - weekday;
-            if weekday > 3 { monday + 7 } else { monday }
-        }
         let mut year = i64::from(self.year);
         let today = self.ordinal();
         let mut monday = week1_monday(year);
@@ -345,6 +346,12 @@ impl Date {
             week = 0;
         }
         (year, week + 1, day + 1)
+    }
+
+    /// `date.fromisocalendar(year, week, day)`, `None` for a day that does not exist.
+    fn from_iso_calendar(year: i64, week: i64, day: i64) -> Option<Date> {
+        let date = Date::from_ordinal(week1_monday(year) + (week - 1) * 7 + day - 1)?;
+        (date.iso_calendar() == (year, week, day)).then_some(date)
     }
 
     /// `date.strftime(format)`: the C-locale (English) output, with hours, minutes and seconds
@@ -387,35 +394,13 @@ impl fmt::Display for Date {
 impl FromStr for Date {
     type Err = Error;
 
-    /// `date.fromisoformat(s)` for `YYYY-MM-DD`.
+    /// `date.fromisoformat(s)`: `YYYY-MM-DD` or the week date `YYYY-Www[-D]`, where no day means
+    /// Monday. Both can be written without the dashes.
     fn from_str(s: &str) -> Result<Date, Error> {
-        let invalid = || {
-            Error::InvalidValue(format!(
-                "Invalid isoformat string: {}",
-                crate::text::str_repr(s)
-            ))
-        };
-        let b = s.as_bytes();
-        if b.len() == 8 && b.iter().all(|c| c.is_ascii_digit()) {
-            let year: i32 = s[0..4].parse().map_err(|_| invalid())?;
-            let month: u32 = s[4..6].parse().map_err(|_| invalid())?;
-            let day: u32 = s[6..8].parse().map_err(|_| invalid())?;
-
-            return Date::new(year, month, day);
+        match iso_date(s) {
+            Some(([year, month, day], "")) => Date::new(year as i32, month, day),
+            _ => Err(invalid_iso(s)),
         }
-
-        if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
-            return Err(invalid());
-        }
-        let num = |r: std::ops::Range<usize>| -> Result<u32, Error> {
-            let part = &s[r];
-            if part.bytes().all(|c| c.is_ascii_digit()) {
-                part.parse().map_err(|_| invalid())
-            } else {
-                Err(invalid())
-            }
-        };
-        Date::new(num(0..4)? as i32, num(5..7)?, num(8..10)?)
     }
 }
 
@@ -862,90 +847,60 @@ impl From<Date> for DateTime {
 impl FromStr for DateTime {
     type Err = Error;
 
-    /// `datetime.fromisoformat(s)` for what `isoformat()` writes: `YYYY-MM-DD`, then `T` or a
-    /// space and `HH:MM[:SS[.ffffff]]`, then `Z` or `+HH:MM[:SS]`.
+    /// `datetime.fromisoformat(s)`: a date as [`Date`] reads it, alone or followed by any one
+    /// character and `HH[:MM[:SS[.ffffff]]]`, then nothing, `Z` or `+HH[:MM[:SS]]`. The colons can
+    /// be left out, a comma can stand for the point, and digits after the sixth of a fraction are
+    /// cut. An offset with a fraction fails.
     fn from_str(s: &str) -> Result<DateTime, Error> {
-        let invalid = || {
-            Error::InvalidValue(format!(
-                "Invalid isoformat string: {}",
-                crate::text::str_repr(s)
-            ))
-        };
-        let compact_date = s.len() >= 8
-            && s.is_char_boundary(8)
-            && s.as_bytes()[..8].iter().all(|b| b.is_ascii_digit());
-        let (date, rest) = match compact_date {
-            true => {
-                let year: i32 = s[0..4].parse().map_err(|_| invalid())?;
-                let month: u32 = s[4..6].parse().map_err(|_| invalid())?;
-                let day: u32 = s[6..8].parse().map_err(|_| invalid())?;
-                (Date::new(year, month, day)?, &s[8..])
-            }
-            false => {
-                if s.len() < 10 || !s.is_char_boundary(10) {
-                    return Err(invalid());
-                }
-                let date: Date = s[..10].parse().map_err(|e| match e {
-                    Error::InvalidValue(m) if !m.starts_with("Invalid") => Error::InvalidValue(m),
-                    _ => invalid(),
-                })?;
-                (date, &s[10..])
-            }
-        };
-        if rest.is_empty() {
-            return Ok(DateTime::from_date(date));
+        let ([year, month, day], [hour, minute, second, microsecond], offset) =
+            iso_datetime(s).ok_or_else(|| invalid_iso(s))?;
+        let t = DateTime::new(year as i32, month, day, hour, minute, second, microsecond)?;
+        match offset {
+            Some(seconds) => t.with_offset(seconds),
+            None => Ok(t),
         }
-        let rest = rest
-            .strip_prefix('T')
-            .or_else(|| rest.strip_prefix('t'))
-            .or_else(|| rest.strip_prefix(' '))
-            .ok_or_else(invalid)?;
-        let tz_at = rest.find(['+', '-', 'Z']).unwrap_or(rest.len());
-        let (time, tz) = rest.split_at(tz_at);
-        let (hms, frac) = match time.split_once(['.', ',']) {
-            Some((hms, frac)) => (hms, Some(frac)),
-            None => (time, None),
-        };
-        let [hour, minute, second] = iso_clock(hms.as_bytes()).ok_or_else(invalid)?;
-        let microsecond = match frac {
-            Some(f) if f.len() > 6 && f.bytes().all(|c| c.is_ascii_digit()) => {
-                f[..6].parse::<u32>().map_err(|_| invalid())?
-            }
-            Some(f) if (1..=6).contains(&f.len()) && f.bytes().all(|c| c.is_ascii_digit()) => {
-                f.parse::<u32>().map_err(|_| invalid())? * 10u32.pow(6 - f.len() as u32)
-            }
-            Some(_) => return Err(invalid()),
-            None => 0,
-        };
-        let t = DateTime::new(
-            date.year,
-            date.month.into(),
-            date.day.into(),
-            hour,
-            minute,
-            second,
-            microsecond,
-        )?;
-        if tz.is_empty() {
-            return Ok(t);
-        }
-        if tz == "Z" {
-            return t.with_offset(0);
-        }
-        let sign = match tz.as_bytes()[0] {
-            b'+' => 1,
-            b'-' => -1,
-            _ => return Err(invalid()),
-        };
-        let [hour, minute, second] = iso_clock(&tz.as_bytes()[1..]).ok_or_else(invalid)?;
-        t.with_offset(sign * (hour * 3600 + minute * 60 + second) as i32)
     }
+}
+
+fn invalid_iso(s: &str) -> Error {
+    Error::InvalidValue(format!(
+        "Invalid isoformat string: {}",
+        crate::text::str_repr(s)
+    ))
 }
 
 fn digits(text: &[u8]) -> Option<u32> {
     text.iter().try_fold(0, |n, c| {
         c.is_ascii_digit().then(|| n * 10 + u32::from(c - b'0'))
     })
+}
+
+fn iso_date(s: &str) -> Option<([u32; 3], &str)> {
+    let run = |text: &[u8]| text.iter().take_while(|c| c.is_ascii_digit()).count();
+    let (year, rest) = s.as_bytes().split_at_checked(4)?;
+    let year = digits(year)?;
+    let (date, rest) = match rest {
+        [b'-', b'W', a, b, b'-', day, rest @ ..] if run(rest) == 0 => {
+            (week_date(year, [*a, *b], *day)?, rest)
+        }
+        [b'W', a, b, day @ b'0'..=b'9', rest @ ..] if run(rest) == 0 || run(rest) % 2 == 1 => {
+            (week_date(year, [*a, *b], *day)?, rest)
+        }
+        [b'-', b'W', a, b, rest @ ..] | [b'W', a, b, rest @ ..] => {
+            (week_date(year, [*a, *b], b'1')?, rest)
+        }
+        [b'-', a, b, b'-', c, d, rest @ ..] | [a, b, c, d, rest @ ..] => {
+            ([year, digits(&[*a, *b])?, digits(&[*c, *d])?], rest)
+        }
+        _ => return None,
+    };
+    Some((date, s.get(s.len() - rest.len()..)?))
+}
+
+fn week_date(year: u32, week: [u8; 2], day: u8) -> Option<[u32; 3]> {
+    let (week, day) = (digits(&week)?, digits(&[day])?);
+    let date = Date::from_iso_calendar(year.into(), week.into(), day.into())?;
+    Some([date.year as u32, date.month(), date.day()])
 }
 
 fn iso_clock(text: &[u8]) -> Option<[u32; 3]> {
@@ -956,6 +911,41 @@ fn iso_clock(text: &[u8]) -> Option<[u32; 3]> {
         _ => return None,
     };
     Some([digits(&hour)?, digits(&minute)?, digits(&second)?])
+}
+
+fn iso_fraction(text: &[u8]) -> Option<u32> {
+    if text.is_empty() || !text.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let kept = &text[..text.len().min(6)];
+    Some(digits(kept)? * 10u32.pow(6 - kept.len() as u32))
+}
+
+fn iso_datetime(s: &str) -> Option<([u32; 3], [u32; 4], Option<i32>)> {
+    let (date, rest) = iso_date(s)?;
+    let mut rest = rest.chars();
+    if rest.next().is_none() {
+        return Some((date, [0; 4], None));
+    }
+    let rest = rest.as_str();
+    let (time, zone) = rest.split_at(rest.find(['+', '-', 'Z']).unwrap_or(rest.len()));
+    let (clock, microsecond) = match time.split_once(['.', ',']) {
+        Some((clock, fraction)) if clock.len() > 4 => (clock, iso_fraction(fraction.as_bytes())?),
+        Some(_) => return None,
+        None => (time, 0),
+    };
+    let [hour, minute, second] = iso_clock(clock.as_bytes())?;
+    let offset = match zone.as_bytes() {
+        [] => None,
+        b"Z" => Some(0),
+        [sign @ (b'+' | b'-'), zone @ ..] => {
+            let [hour, minute, second] = iso_clock(zone)?;
+            let seconds = (hour * 3600 + minute * 60 + second) as i32;
+            Some(if *sign == b'-' { -seconds } else { seconds })
+        }
+        _ => return None,
+    };
+    Some((date, [hour, minute, second, microsecond], offset))
 }
 
 fn offset_text(offset: i32, sep: &str) -> String {
@@ -1100,6 +1090,93 @@ mod tests {
     fn fromisoformat_text_that_is_no_offset() {
         for zone in ["Z05:00", "Z0530", "Z05", "ZZ", "z", "+1é2", "+0é301"] {
             let s = format!("2023-11-14T22:13:20{zone}");
+            assert_eq!(
+                s.parse::<DateTime>().unwrap_err().to_string(),
+                format!("Invalid isoformat string: '{s}'")
+            );
+        }
+    }
+
+    #[test]
+    fn fromisoformat_week_dates() {
+        for (text, day) in [
+            ("2023-W46-2", "2023-11-14"),
+            ("2023W462", "2023-11-14"),
+            ("2023-W46", "2023-11-13"),
+            ("2023W46", "2023-11-13"),
+            ("2020-W53-7", "2021-01-03"),
+            ("2025-W01-1", "2024-12-30"),
+        ] {
+            assert_eq!(text.parse::<Date>().unwrap().to_string(), day);
+            let t: DateTime = text.parse().unwrap();
+            assert_eq!(t.to_string(), format!("{day} 00:00:00"));
+            let t: DateTime = format!("{text}T221320Z").parse().unwrap();
+            assert_eq!(t.to_string(), format!("{day} 22:13:20+00:00"));
+        }
+        for text in [
+            "2023-W00-1",
+            "2023-W53-1",
+            "2023-W46-0",
+            "2023-W46-8",
+            "2023-W462",
+            "2023W46-2",
+            "2023-W4",
+            "2023-w46-2",
+            "0000-W01-1",
+        ] {
+            assert!(text.parse::<Date>().is_err(), "{text}");
+            assert!(text.parse::<DateTime>().is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn fromisoformat_any_separator() {
+        for (text, read) in [
+            ("2023-11-14_22:13", "2023-11-14 22:13:00"),
+            ("2023-11-14é22:13", "2023-11-14 22:13:00"),
+            ("20231114-221320", "2023-11-14 22:13:20"),
+            ("20231114122", "2023-11-14 22:00:00"),
+            ("2023-W46-2 22:13", "2023-11-14 22:13:00"),
+            ("2023-W46-22:13", "2023-11-13 22:13:00"),
+            ("2023W46-2213", "2023-11-13 22:13:00"),
+            ("2023W46€22", "2023-11-13 22:00:00"),
+            ("2023W46222:13", "2023-11-13 22:13:00"),
+            ("2023W462022", "2023-11-14 22:00:00"),
+        ] {
+            assert_eq!(text.parse::<DateTime>().unwrap().to_string(), read);
+        }
+    }
+
+    #[test]
+    fn fromisoformat_times() {
+        for (time, read) in [
+            ("22", "22:00:00"),
+            ("22+05", "22:00:00+05:00"),
+            ("22:13.5", "22:13:00.500000"),
+            ("221320,5-053015", "22:13:20.500000-05:30:15"),
+        ] {
+            let t: DateTime = format!("2023-11-14T{time}").parse().unwrap();
+            assert_eq!(t.to_string(), format!("2023-11-14 {read}"));
+        }
+        for time in [
+            "",
+            "2",
+            "221",
+            "22:1",
+            "22:1320",
+            "2213:20",
+            "22.5",
+            "2213.5",
+            "22:13:20.",
+            "22:13:20.1a",
+            "22:13:20.1234567a",
+            "22:13:20+",
+            "22:13:20+5",
+            "22:13:20+05:3015",
+            "22:13:20+0530:15",
+            "22:13:20+05:30:15.5",
+        ] {
+            let s = format!("2023-11-14T{time}");
             assert_eq!(
                 s.parse::<DateTime>().unwrap_err().to_string(),
                 format!("Invalid isoformat string: '{s}'")
