@@ -908,6 +908,9 @@ impl FromStr for DateTime {
         };
         let [hour, minute, second] = iso_clock(hms.as_bytes()).ok_or_else(invalid)?;
         let microsecond = match frac {
+            Some(f) if f.len() > 6 && f.bytes().all(|c| c.is_ascii_digit()) => {
+                f[..6].parse::<u32>().map_err(|_| invalid())?
+            }
             Some(f) if (1..=6).contains(&f.len()) && f.bytes().all(|c| c.is_ascii_digit()) => {
                 f.parse::<u32>().map_err(|_| invalid())? * 10u32.pow(6 - f.len() as u32)
             }
@@ -1078,5 +1081,14 @@ mod tests {
         assert_eq!(t.to_string(), "2023-11-14 22:13:20.123456");
         let t: DateTime = "2023-11-14T22:13:20.123".parse().unwrap();
         assert_eq!(t.to_string(), "2023-11-14 22:13:20.123000");
+    }
+
+    #[test]
+    fn fromisoformat_extra_fraction_digits() {
+        let t: DateTime = "2023-11-14T22:13:20.1234567".parse().unwrap();
+        assert_eq!(t.to_string(), "2023-11-14 22:13:20.123456");
+        let t: DateTime = "2023-11-14T22:13:20.12345678".parse().unwrap();
+        assert_eq!(t.to_string(), "2023-11-14 22:13:20.123456");
+        assert!("2023-11-14T22:13:20.123456".parse::<DateTime>().is_ok());
     }
 }
