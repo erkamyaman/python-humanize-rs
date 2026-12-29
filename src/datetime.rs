@@ -921,24 +921,25 @@ impl FromStr for DateTime {
             return t.with_offset(0);
         }
         let sign = if tz.starts_with('-') { -1 } else { 1 };
-        let body = &tz[1..];
-        if !body.contains(':') && body.len() == 4 {
-            let hour = two(&body[..2])?;
-            let minute = two(&body[2..])?;
-
-            return t.with_offset(sign * (hour as i32 * 3600 + minute as i32 * 60));
-        }
-
-        let fields: Vec<&str> = body.split(':').collect();
-        if fields.len() < 2 || fields.len() > 3 {
-            return Err(invalid());
-        }
-        let mut offset = 0;
-        for (field, scale) in fields.iter().zip([3600, 60, 1]) {
-            offset += two(field)? as i32 * scale;
-        }
-        t.with_offset(sign * offset)
+        let [hour, minute, second] = iso_clock(&tz.as_bytes()[1..]).ok_or_else(invalid)?;
+        t.with_offset(sign * (hour * 3600 + minute * 60 + second) as i32)
     }
+}
+
+fn digits(text: &[u8]) -> Option<u32> {
+    text.iter().try_fold(0, |n, c| {
+        c.is_ascii_digit().then(|| n * 10 + u32::from(c - b'0'))
+    })
+}
+
+fn iso_clock(text: &[u8]) -> Option<[u32; 3]> {
+    let [hour, minute, second] = match *text {
+        [a, b] => [[a, b], *b"00", *b"00"],
+        [a, b, b':', c, d] | [a, b, c, d] => [[a, b], [c, d], *b"00"],
+        [a, b, b':', c, d, b':', e, f] => [[a, b], [c, d], [e, f]],
+        _ => return None,
+    };
+    Some([digits(&hour)?, digits(&minute)?, digits(&second)?])
 }
 
 fn offset_text(offset: i32, sep: &str) -> String {
@@ -999,4 +1000,12 @@ mod tests {
         assert!("2023-11-14T22:13:20+00:00".parse::<DateTime>().is_ok());
     }
 
+    #[test]
+    fn fromisoformat_compact_offset_hh() {
+        let t: DateTime = "2023-11-14T22:13:20+00".parse().unwrap();
+        assert_eq!(t.to_string(), "2023-11-14 22:13:20+00:00");
+        let t: DateTime = "2023-11-14T22:13:20+05".parse().unwrap();
+        assert_eq!(t.to_string(), "2023-11-14 22:13:20+05:00");
+        assert!("2023-11-14T22:13:20+05:30".parse::<DateTime>().is_ok());
+    }
 }
