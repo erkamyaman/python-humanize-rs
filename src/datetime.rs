@@ -936,7 +936,7 @@ fn iso_clock(text: &[u8]) -> Option<[u32; 3]> {
     let [hour, minute, second] = match *text {
         [a, b] => [[a, b], *b"00", *b"00"],
         [a, b, b':', c, d] | [a, b, c, d] => [[a, b], [c, d], *b"00"],
-        [a, b, b':', c, d, b':', e, f] => [[a, b], [c, d], [e, f]],
+        [a, b, b':', c, d, b':', e, f] | [a, b, c, d, e, f] => [[a, b], [c, d], [e, f]],
         _ => return None,
     };
     Some([digits(&hour)?, digits(&minute)?, digits(&second)?])
@@ -1007,5 +1007,14 @@ mod tests {
         let t: DateTime = "2023-11-14T22:13:20+05".parse().unwrap();
         assert_eq!(t.to_string(), "2023-11-14 22:13:20+05:00");
         assert!("2023-11-14T22:13:20+05:30".parse::<DateTime>().is_ok());
+    }
+
+    #[test]
+    fn fromisoformat_compact_offset_hhmmss() {
+        let t: DateTime = "2023-11-14T22:13:20+000000".parse().unwrap();
+        assert_eq!(t.to_string(), "2023-11-14 22:13:20+00:00");
+        let t: DateTime = "2023-11-14T12:00:00+053059".parse().unwrap();
+        assert_eq!(t.to_string(), "2023-11-14 12:00:00+05:30:59");
+        assert!("2023-11-14T22:13:20+00:00:00".parse::<DateTime>().is_ok());
     }
 }
