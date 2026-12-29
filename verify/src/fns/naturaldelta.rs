@@ -1,40 +1,18 @@
-use super::naturaltime::{timedelta_arg, truthy, unit_arg};
+use super::naturaltime::{timedelta_arg, unit_arg, unit_err};
+use crate::pynum::{caught, py_float, py_int, truthy};
 use crate::*;
 use python_humanize_rs::{NaturalDeltaOptions, TimeDelta, Unit};
 
-/// Python's `int(text)` succeeds.
-fn int_parses(text: &str) -> bool {
-    let t = text.trim();
-    let t = t.strip_prefix(['+', '-']).unwrap_or(t);
-    let b = t.as_bytes();
-    !b.is_empty()
-        && b.first().is_some_and(u8::is_ascii_digit)
-        && b.last().is_some_and(u8::is_ascii_digit)
-        && b.iter().all(|c| c.is_ascii_digit() || *c == b'_')
-        && !t.contains("__")
-}
-
-/// `int(value)` then `float(value)`: the seconds, `None` where humanize returns `str(value)`.
-fn seconds(value: &Py) -> Result<Option<f64>, String> {
-    Ok(Some(match value {
-        Py::Bool(b) => f64::from(u8::from(*b)),
-        Py::Int(s) => {
-            let x: f64 = s.parse().unwrap_or(0.0);
-            if x.is_infinite() {
-                return Err(raise("OverflowError", "int too large to convert to float"));
-            }
-            x
-        }
-        Py::Float(x) if !x.is_finite() => return Ok(None),
-        Py::Float(x) => *x,
-        Py::Str(s) if int_parses(s) => s.trim().replace('_', "").parse().unwrap_or(0.0),
-        Py::Decimal(s) => match s.parse::<f64>() {
-            Ok(x) if x.is_finite() => x,
-            _ => return Ok(None),
-        },
-        Py::Fraction(n, d) => n.parse::<f64>().unwrap_or(0.0) / d.parse::<f64>().unwrap_or(1.0),
-        _ => return Ok(None),
-    }))
+/// `int(value)` then `float(value)`: the seconds, or the text humanize returns.
+fn seconds(value: &Py) -> Result<Result<f64, String>, String> {
+    if py_int(value).is_err() {
+        return Ok(Err(py_str(value)));
+    }
+    match py_float(value) {
+        Ok(x) if x.is_infinite() => Ok(Err(float_repr(x))),
+        Err(e) if caught(&e) => Ok(Err(py_str(value))),
+        x => x.map(Ok),
+    }
 }
 
 /// `naturaldelta`.
@@ -45,24 +23,21 @@ pub fn naturaldelta(
     minimum_unit: Option<Value>,
 ) -> Result<Value, String> {
     let locale = locale_arg(&locale)?;
-    let minimum_unit = match opt(&minimum_unit) {
-        Some(u) => unit_arg(&u)?,
-        None => Unit::Seconds,
-    };
+    let unit = opt(&minimum_unit);
     let options = NaturalDeltaOptions {
         months: opt(&months).is_none_or(|m| truthy(&m)),
-        minimum_unit,
+        minimum_unit: unit.as_ref().map_or(Ok(Unit::Seconds), unit_arg)?,
     };
     // humanize checks `minimum_unit` before it reads the value.
     locale
         .naturaldelta(TimeDelta::ZERO, &options)
-        .map_err(lib_err)?;
+        .map_err(|e| unit_err(e, &unit))?;
     let value = Py::from_json(&value);
     let delta = match &value {
         Py::TimeDelta(d, s, us) => timedelta_arg(*d, *s, *us)?,
         other => match seconds(other)? {
-            Some(x) => TimeDelta::from_secs_f64(x).map_err(lib_err)?,
-            None => return Ok(string(py_str(other))),
+            Ok(x) => TimeDelta::from_secs_f64(x).map_err(lib_err)?,
+            Err(text) => return Ok(string(text)),
         },
     };
     locale

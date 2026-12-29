@@ -2,8 +2,8 @@
 //!
 //! `cases/cases.jsonl.gz` holds one call per line: the function, its arguments (`args`, and
 //! `kwargs` for keyword arguments), and what humanize returned (`ok`) or raised (`error`, as
-//! `"Class: message"`). A case listed in `cases/known-diffs.jsonl` may differ; every other case
-//! must match exactly.
+//! `"Class: message"`, the class without its module). A case listed in
+//! `cases/known-diffs.jsonl` may differ; every other case must match exactly.
 //!
 //! `CASES_FN=intword,naturaltime` limits the run to those functions; `CASES_SHOW=20` prints more
 //! mismatches per function.
@@ -88,7 +88,9 @@ fn every_recorded_case_matches() {
             .unwrap_or_else(|| Err(format!("unknown function {name}")));
         let ok = match (&got, case.get("ok"), case.get("error")) {
             (Ok(v), Some(want), None) => v == want,
-            (Err(e), None, Some(want)) => want.as_str() == Some(e.as_str()),
+            (Err(e), None, Some(want)) => {
+                want.as_str() == Some(e.strip_prefix("decimal.").unwrap_or(e))
+            }
             _ => false,
         };
         if ok {

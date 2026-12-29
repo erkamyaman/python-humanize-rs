@@ -12,8 +12,8 @@ fn bound(v: Option<Py>, value: &Py, op: &str) -> Result<Option<Number>, String> 
             "TypeError",
             format!(
                 "'{op}' not supported between instances of '{}' and '{}'",
-                value.type_name(),
-                v.type_name()
+                value.tp_name(),
+                v.tp_name()
             ),
         )),
     }
@@ -35,7 +35,7 @@ pub fn clamp(
     let Some(n) = py_number(&value) else {
         return Err(raise(
             "TypeError",
-            format!("must be real number, not {}", value.type_name()),
+            format!("must be real number, not {}", value.tp_name()),
         ));
     };
     check_float_range(&n, &value)?;
@@ -44,11 +44,20 @@ pub fn clamp(
             .map(string)
             .map_err(lib_err);
     }
+    let compare = |limit: &Option<Number>| {
+        let options = ClampOptions {
+            floor: limit.clone(),
+            ..ClampOptions::default()
+        };
+        python_humanize_rs::clamp(n.clone(), &options).map_err(lib_err)
+    };
     let floor_obj = opt(&floor);
     let floor = bound(floor_obj.clone(), &value, "<")?;
+    compare(&floor)?;
     let below = floor.as_ref().is_some_and(|f| n < *f);
     let ceil_obj = if below { None } else { opt(&ceil) };
     let ceil = bound(ceil_obj.clone(), &value, ">")?;
+    compare(&ceil)?;
     let above = ceil.as_ref().is_some_and(|c| n > *c);
     let format = match opt(&format) {
         None => ClampOptions::default().format,

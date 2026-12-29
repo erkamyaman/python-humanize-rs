@@ -1,7 +1,7 @@
-"""Writes verify/src/printable.rs: the code points Python's `str.isprintable()` rejects, which
+"""Writes src/printable.rs: the code points Python's `str.isprintable()` rejects, which
 `repr(str)` escapes.
 
-Usage: python3 gen-printable.py > verify/src/printable.rs (run it with Python 3.13).
+Usage: python3 gen-printable.py > src/printable.rs (run it with Python 3.13).
 """
 
 from __future__ import annotations

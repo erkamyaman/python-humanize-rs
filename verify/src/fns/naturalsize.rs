@@ -1,6 +1,6 @@
 use crate::pynum::{py_float, truthy};
 use crate::*;
-use python_humanize_rs::NaturalSizeOptions;
+use python_humanize_rs::{Error, NaturalSizeOptions};
 
 /// `naturalsize`.
 pub fn naturalsize(
@@ -16,9 +16,25 @@ pub fn naturalsize(
         gnu: opt(&gnu).is_some_and(|g| truthy(&g)),
         ..Default::default()
     };
-    if let Some(f) = opt(&format) {
-        options.format = py_str(&f);
-    }
     let x = py_float(&Py::from_json(&value))?;
-    locale.naturalsize(x, &options).map(string).map_err(lib_err)
+    let mut wrong = None;
+    match opt(&format) {
+        None => {}
+        Some(Py::Str(format)) => options.format = format,
+        Some(Py::Int(_) | Py::Float(_) | Py::Bool(_) | Py::Fraction(..)) => {
+            wrong = Some("+: 'float' and 'str'".to_string());
+        }
+        Some(other) => wrong = Some(format!("%: '{}' and 'float'", other.tp_name())),
+    }
+    if wrong.is_some() {
+        options.format.clear();
+    }
+    let text = locale.naturalsize(x, &options);
+    match (text, wrong) {
+        (Err(Error::InvalidFormat { .. }), Some(types)) => Err(raise(
+            "TypeError",
+            format!("unsupported operand type(s) for {types}"),
+        )),
+        (text, _) => text.map(string).map_err(lib_err),
+    }
 }

@@ -1,6 +1,7 @@
 use std::fmt;
 
 use crate::Unit;
+use crate::text::str_repr;
 
 /// What humanize raises for an argument it cannot use. `Display` gives humanize's message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -8,8 +9,8 @@ use crate::Unit;
 pub enum Error {
     /// No translation catalog for this locale name (Python raises `FileNotFoundError`).
     LocaleNotFound(String),
-    /// A format string Python cannot apply: `exception` is the class Python raises
-    /// (`TypeError` or `ValueError`), `message` its text.
+    /// A format or a precision Python cannot apply: `exception` is the class Python raises
+    /// (mostly `TypeError` or `ValueError`), `message` its text.
     InvalidFormat {
         exception: &'static str,
         message: String,
@@ -21,8 +22,8 @@ pub enum Error {
     UnsupportedMinimumUnit(Unit),
     /// `precisedelta`'s `minimum_unit` suppressed along with every unit above it (`ValueError`).
     MinimumUnitSuppressed,
-    /// A date, datetime or timedelta outside Python's range (`OverflowError`), with Python's
-    /// message.
+    /// A date, datetime or timedelta outside Python's range, or a number too large for a float
+    /// (`OverflowError`), with Python's message.
     Overflow(String),
     /// A value Python's `datetime` rejects (`ValueError`), with Python's message: a NaN number of
     /// seconds, a day that does not exist, a string `fromisoformat` cannot read.
@@ -68,32 +69,3 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
-
-/// Python's `repr(str)`: single quotes unless the text holds `'` and no `"`.
-pub(crate) fn str_repr(s: &str) -> String {
-    let quote = if s.contains('\'') && !s.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push(quote);
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c == quote => {
-                out.push('\\');
-                out.push(c);
-            }
-            c if (c as u32) < 0x20 || (0x7f..0xa0).contains(&(c as u32)) => {
-                out.push_str(&format!("\\x{:02x}", c as u32));
-            }
-            c => out.push(c),
-        }
-    }
-    out.push(quote);
-    out
-}

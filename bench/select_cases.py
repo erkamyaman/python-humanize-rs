@@ -2,7 +2,8 @@
 
 Kept: English calls (locale null) that returned a value, whose arguments the typed Rust API can
 take (int, float, timedelta, datetime, lists of str or of int, options of their own type).
-Left out: strings read as numbers, None, bool, Decimal, Fraction, other languages, exceptions.
+Left out: strings read as numbers, None, bool, Decimal, Fraction, other languages, exceptions,
+other time zones, answers longer than 1,000 characters.
 
 Usage: select_cases.py <cases.jsonl.gz> <inputs.jsonl>
 """
@@ -29,6 +30,7 @@ OPTION_TYPES = {
     "future": bool, "minimum_unit": str, "unit": str, "precision": int,
 }
 SPECIAL = {"NaN", "Infinity", "-Infinity"}
+LONGEST = 1000
 
 
 def is_int(v):
@@ -98,6 +100,8 @@ def main(src, dest):
             total[fn] += 1
             bound = dict(zip(PARAMS[fn], case["args"])) | case.get("kwargs", {})
             if bound.get("locale") is not None or not isinstance(case.get("ok"), str):
+                continue
+            if len(case["args"]) > len(PARAMS[fn]) or len(case["ok"]) > LONGEST:
                 continue
             value = value_of(fn, bound.get("items" if fn == "natural_list" else "value"))
             options = options_of(fn, bound)

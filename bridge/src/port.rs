@@ -5,22 +5,22 @@
 
 #![forbid(unsafe_code)]
 
-/// Port of `activate` (`src/humanize_verify.py:67`).
+/// Port of `activate` (`src/humanize_verify.py:135`).
 pub fn activate(locale: serde_json::Value) -> Result<serde_json::Value, String> {
     python_humanize_verify::fns::activate(locale)
 }
 
-/// Port of `thousands_separator` (`src/humanize_verify.py:72`).
+/// Port of `thousands_separator` (`src/humanize_verify.py:140`).
 pub fn thousands_separator(locale: serde_json::Value) -> Result<serde_json::Value, String> {
     python_humanize_verify::fns::thousands_separator(locale)
 }
 
-/// Port of `decimal_separator` (`src/humanize_verify.py:76`).
+/// Port of `decimal_separator` (`src/humanize_verify.py:144`).
 pub fn decimal_separator(locale: serde_json::Value) -> Result<serde_json::Value, String> {
     python_humanize_verify::fns::decimal_separator(locale)
 }
 
-/// Port of `naturalsize` (`src/humanize_verify.py:80`).
+/// Port of `naturalsize` (`src/humanize_verify.py:148`).
 ///
 /// `binary` defaults to `None` in the source.
 ///
@@ -37,12 +37,12 @@ pub fn naturalsize(
     python_humanize_verify::fns::naturalsize(locale, value, binary, gnu, format)
 }
 
-/// Port of `natural_list` (`src/humanize_verify.py:86`).
+/// Port of `natural_list` (`src/humanize_verify.py:154`).
 pub fn natural_list(items: serde_json::Value) -> Result<serde_json::Value, String> {
     python_humanize_verify::fns::natural_list(items)
 }
 
-/// Port of `ordinal` (`src/humanize_verify.py:89`).
+/// Port of `ordinal` (`src/humanize_verify.py:157`).
 ///
 /// `gender` defaults to `None` in the source.
 pub fn ordinal(
@@ -53,7 +53,7 @@ pub fn ordinal(
     python_humanize_verify::fns::ordinal(locale, value, gender)
 }
 
-/// Port of `intcomma` (`src/humanize_verify.py:93`).
+/// Port of `intcomma` (`src/humanize_verify.py:161`).
 ///
 /// `ndigits` defaults to `None` in the source.
 pub fn intcomma(
@@ -64,7 +64,7 @@ pub fn intcomma(
     python_humanize_verify::fns::intcomma(locale, value, ndigits)
 }
 
-/// Port of `intword` (`src/humanize_verify.py:97`).
+/// Port of `intword` (`src/humanize_verify.py:165`).
 ///
 /// `format` defaults to `None` in the source.
 pub fn intword(
@@ -75,7 +75,7 @@ pub fn intword(
     python_humanize_verify::fns::intword(locale, value, format)
 }
 
-/// Port of `apnumber` (`src/humanize_verify.py:101`).
+/// Port of `apnumber` (`src/humanize_verify.py:169`).
 pub fn apnumber(
     locale: serde_json::Value,
     value: serde_json::Value,
@@ -83,12 +83,12 @@ pub fn apnumber(
     python_humanize_verify::fns::apnumber(locale, value)
 }
 
-/// Port of `fractional` (`src/humanize_verify.py:105`).
+/// Port of `fractional` (`src/humanize_verify.py:173`).
 pub fn fractional(value: serde_json::Value) -> Result<serde_json::Value, String> {
     python_humanize_verify::fns::fractional(value)
 }
 
-/// Port of `scientific` (`src/humanize_verify.py:108`).
+/// Port of `scientific` (`src/humanize_verify.py:176`).
 ///
 /// `precision` defaults to `None` in the source.
 pub fn scientific(
@@ -98,7 +98,7 @@ pub fn scientific(
     python_humanize_verify::fns::scientific(value, precision)
 }
 
-/// Port of `clamp` (`src/humanize_verify.py:111`).
+/// Port of `clamp` (`src/humanize_verify.py:179`).
 ///
 /// `format` defaults to `None` in the source.
 ///
@@ -120,7 +120,7 @@ pub fn clamp(
     python_humanize_verify::fns::clamp(value, format, floor, ceil, floor_token, ceil_token)
 }
 
-/// Port of `metric` (`src/humanize_verify.py:121`).
+/// Port of `metric` (`src/humanize_verify.py:189`).
 ///
 /// `unit` defaults to `None` in the source.
 ///
@@ -133,7 +133,7 @@ pub fn metric(
     python_humanize_verify::fns::metric(value, unit, precision)
 }
 
-/// Port of `naturaldelta` (`src/humanize_verify.py:124`).
+/// Port of `naturaldelta` (`src/humanize_verify.py:192`).
 ///
 /// `months` defaults to `None` in the source.
 ///
@@ -147,7 +147,7 @@ pub fn naturaldelta(
     python_humanize_verify::fns::naturaldelta(locale, value, months, minimum_unit)
 }
 
-/// Port of `naturaltime` (`src/humanize_verify.py:128`).
+/// Port of `naturaltime` (`src/humanize_verify.py:196`).
 ///
 /// `future` defaults to `None` in the source.
 ///
@@ -156,6 +156,8 @@ pub fn naturaldelta(
 /// `minimum_unit` defaults to `None` in the source.
 ///
 /// `when` defaults to `None` in the source.
+///
+/// `local_offset` defaults to `None` in the source.
 pub fn naturaltime(
     locale: serde_json::Value,
     now: serde_json::Value,
@@ -164,32 +166,48 @@ pub fn naturaltime(
     months: Option<serde_json::Value>,
     minimum_unit: Option<serde_json::Value>,
     when: Option<serde_json::Value>,
+    local_offset: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
-    python_humanize_verify::fns::naturaltime(locale, now, value, future, months, minimum_unit, when)
+    python_humanize_verify::fns::naturaltime(
+        locale,
+        now,
+        value,
+        future,
+        months,
+        minimum_unit,
+        when,
+        local_offset,
+    )
 }
 
-/// Port of `naturalday` (`src/humanize_verify.py:138`).
+/// Port of `naturalday` (`src/humanize_verify.py:215`).
 ///
 /// `format` defaults to `None` in the source.
+///
+/// `local_offset` defaults to `None` in the source.
 pub fn naturalday(
     locale: serde_json::Value,
     now: serde_json::Value,
     value: serde_json::Value,
     format: Option<serde_json::Value>,
+    local_offset: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
-    python_humanize_verify::fns::naturalday(locale, now, value, format)
+    python_humanize_verify::fns::naturalday(locale, now, value, format, local_offset)
 }
 
-/// Port of `naturaldate` (`src/humanize_verify.py:142`).
+/// Port of `naturaldate` (`src/humanize_verify.py:219`).
+///
+/// `local_offset` defaults to `None` in the source.
 pub fn naturaldate(
     locale: serde_json::Value,
     now: serde_json::Value,
     value: serde_json::Value,
+    local_offset: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
-    python_humanize_verify::fns::naturaldate(locale, now, value)
+    python_humanize_verify::fns::naturaldate(locale, now, value, local_offset)
 }
 
-/// Port of `precisedelta` (`src/humanize_verify.py:146`).
+/// Port of `precisedelta` (`src/humanize_verify.py:223`).
 ///
 /// `minimum_unit` defaults to `None` in the source.
 ///

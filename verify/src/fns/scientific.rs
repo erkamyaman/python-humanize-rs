@@ -1,6 +1,6 @@
 use crate::pynum::{caught, py_float, py_int};
 use crate::*;
-use python_humanize_rs::{Number, ScientificOptions};
+use python_humanize_rs::{ClampOptions, ScientificOptions};
 
 /// `scientific`.
 pub fn scientific(value: Value, precision: Option<Value>) -> Result<Value, String> {
@@ -12,14 +12,13 @@ pub fn scientific(value: Value, precision: Option<Value>) -> Result<Value, Strin
     };
     let mut options = ScientificOptions::default();
     if let Some(p) = opt(&precision).filter(|_| x.is_finite()) {
-        let p = py_int(&p)?;
-        if p < Number::from(0) {
-            return Err(raise("ValueError", "Format specifier missing precision"));
-        }
-        options.precision = p
-            .to_string()
-            .parse()
-            .map_err(|_| raise("ValueError", "Too many decimal digits in format string"))?;
+        let p = py_int(&p)?.to_string();
+        let check = ClampOptions {
+            format: format!("{{:.{p}e}}"),
+            ..Default::default()
+        };
+        python_humanize_rs::clamp(1, &check).map_err(lib_err)?;
+        options.precision = p.parse().unwrap_or(usize::MAX);
     }
     Ok(string(python_humanize_rs::scientific(x, &options)))
 }

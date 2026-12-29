@@ -9,10 +9,11 @@
 
 pub mod dispatch;
 pub mod fns;
-mod printable;
 pub mod pynum;
 
 pub use serde_json::{Map, Value};
+
+use python_humanize_rs::text::{escape, str_repr};
 
 /// A Python value, decoded from a recorded argument.
 #[derive(Debug, Clone, PartialEq)]
@@ -41,6 +42,12 @@ pub enum Py {
     Decimal(String),
     /// A `fractions.Fraction`: numerator and denominator.
     Fraction(String, String),
+    Range {
+        start: i64,
+        stop: i64,
+        step: i64,
+    },
+    Bytes(Vec<u8>),
     /// Some other object with attributes (`{"$object": name, "attrs": {...}}`).
     Object(String, Vec<(String, Py)>),
     /// Anything else, by its type name and `repr()` when recorded.
@@ -88,6 +95,10 @@ impl Py {
         if o.len() == 1 {
             let (key, inner) = o.iter().next().unwrap_or_else(|| unreachable!());
             let text = || inner.as_str().unwrap_or_default().to_string();
+            let part = |i: usize| {
+                let part = inner.get(i).and_then(Value::as_str);
+                part.unwrap_or_default().to_string()
+            };
             let list = || {
                 inner
                     .as_array()
@@ -115,15 +126,18 @@ impl Py {
                     let part = |i: usize| inner.get(i).and_then(Value::as_i64).unwrap_or(0);
                     return Py::TimeDelta(part(0), part(1), part(2));
                 }
-                "$fraction" => {
-                    let part = |i: usize| {
-                        inner
-                            .get(i)
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string()
+                "$fraction" => return Py::Fraction(part(0), part(1)),
+                "$range" => {
+                    let int = |i: usize| part(i).parse().unwrap_or(0);
+                    return Py::Range {
+                        start: int(0),
+                        stop: int(1),
+                        step: int(2),
                     };
-                    return Py::Fraction(part(0), part(1));
+                }
+                "$bytes" => {
+                    let bytes = inner.as_array().into_iter().flatten();
+                    return Py::Bytes(bytes.map(|b| b.as_u64().unwrap_or(0) as u8).collect());
                 }
                 "$dict" => {
                     let pairs = inner
@@ -171,6 +185,8 @@ impl Py {
             Py::TimeDelta(..) => "timedelta".into(),
             Py::Decimal(_) => "Decimal".into(),
             Py::Fraction(..) => "Fraction".into(),
+            Py::Range { .. } => "range".into(),
+            Py::Bytes(_) => "bytes".into(),
             Py::Object(..) => "SimpleNamespace".into(),
             Py::Other(name, _) => name.clone(),
         }
@@ -272,52 +288,6 @@ pub fn float_repr(x: f64) -> String {
     } else {
         format!("{sign}{}.{}", &digits[..point], &digits[point..])
     }
-}
-
-/// Python's `repr(str)`: single quotes unless the text holds `'` and no `"`, with escapes for
-/// what `str.isprintable()` rejects.
-pub fn str_repr(s: &str) -> String {
-    let quote = if s.contains('\'') && !s.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push(quote);
-    for c in s.chars() {
-        let cp = c as u32;
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c == quote => {
-                out.push('\\');
-                out.push(c);
-            }
-            c if is_printable(c) => out.push(c),
-            _ if cp < 0x100 => out.push_str(&format!("\\x{cp:02x}")),
-            _ if cp < 0x10000 => out.push_str(&format!("\\u{cp:04x}")),
-            _ => out.push_str(&format!("\\U{cp:08x}")),
-        }
-    }
-    out.push(quote);
-    out
-}
-
-fn is_printable(c: char) -> bool {
-    let cp = c as u32;
-    printable::NOT_PRINTABLE
-        .binary_search_by(|&(lo, hi)| {
-            if hi < cp {
-                std::cmp::Ordering::Less
-            } else if lo > cp {
-                std::cmp::Ordering::Greater
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        })
-        .is_err()
 }
 
 /// `str(int(text))`.
@@ -607,6 +577,19 @@ pub fn py_str(v: &Py) -> String {
     }
 }
 
+fn bytes_repr(bytes: &[u8]) -> String {
+    let text: String = bytes.iter().copied().map(char::from).collect();
+    let mut out = String::from("b");
+    for c in str_repr(&text).chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            out.push_str(&escape(c));
+        }
+    }
+    out
+}
+
 /// Python's `repr(value)`.
 pub fn py_repr(v: &Py) -> String {
     let join = |items: &[Py]| items.iter().map(py_repr).collect::<Vec<_>>().join(", ");
@@ -662,6 +645,9 @@ pub fn py_repr(v: &Py) -> String {
             let (n, d) = fraction_parts(n, d);
             format!("Fraction({n}, {d})")
         }
+        Py::Range { start, stop, step } if *step == 1 => format!("range({start}, {stop})"),
+        Py::Range { start, stop, step } => format!("range({start}, {stop}, {step})"),
+        Py::Bytes(bytes) => bytes_repr(bytes),
         Py::Object(_, attrs) => format!(
             "namespace({})",
             attrs

@@ -80,27 +80,24 @@ pub fn precisedelta(
             return Err(e);
         }
     };
-    let format = match opt(&format) {
-        Some(Py::Str(s)) => s,
-        Some(other) => {
-            return Err(raise(
-                "TypeError",
-                format!(
-                    "unsupported operand type(s) for %: '{}' and 'float'",
-                    other.type_name()
-                ),
-            ));
-        }
-        None => defaults.format.clone(),
-    };
-    let options = PreciseDeltaOptions {
+    let mut options = PreciseDeltaOptions {
         minimum_unit,
         suppress,
-        format,
         ..defaults
     };
-    locale
-        .precisedelta(delta, &options)
-        .map(string)
-        .map_err(lib_err)
+    let format = opt(&format);
+    if let Some(Py::Str(format)) = &format {
+        options.format = format.clone();
+    }
+    let text = locale.precisedelta(delta, &options).map_err(lib_err)?;
+    match format {
+        None | Some(Py::Str(_)) => Ok(string(text)),
+        Some(other) => Err(raise(
+            "TypeError",
+            format!(
+                "unsupported operand type(s) for %: '{}' and 'float'",
+                other.type_name()
+            ),
+        )),
+    }
 }

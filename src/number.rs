@@ -6,8 +6,8 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::OnceLock;
 
-use crate::pyfmt::{self, Arg, FmtArg};
-use crate::{Error, Locale};
+use crate::pyfmt::{self, Arg, FmtArg, MAX_WIDTH};
+use crate::{Error, Locale, exact};
 
 /// A signed integer of any size, as base 2^32 limbs (least significant first, no high zeros).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -371,7 +371,7 @@ impl BigInt {
         if self.is_zero() {
             return if neg { -0.0 } else { 0.0 };
         }
-        let shift = 55 - (bit_len(&self.mag) as i64 - bit_len(&o.mag) as i64);
+        let shift = (55 - (bit_len(&self.mag) as i64 - bit_len(&o.mag) as i64)).min(1076);
         let (q, r) = if shift >= 0 {
             divrem_mag(&shl_mag(&self.mag, shift as u64), &o.mag)
         } else {
@@ -625,6 +625,26 @@ impl Number {
         }
     }
 
+    pub(crate) fn python_float(&self) -> Result<f64, Error> {
+        let x = self.to_f64();
+        match self.0 {
+            Repr::Int(_) if x.is_infinite() => {
+                Err(Error::Overflow("int too large to convert to float".into()))
+            }
+            Repr::Fraction { .. } if x.is_infinite() => Err(Error::Overflow(
+                "integer division result too large for a float".into(),
+            )),
+            _ => Ok(x),
+        }
+    }
+
+    fn check_float_range(&self) -> Result<(), Error> {
+        match &self.0 {
+            Repr::Int(i) if i.mag.len() < 32 => Ok(()),
+            _ => self.python_float().map(drop),
+        }
+    }
+
     /// Python's `int(value)`: the integer part, rounded toward zero; `None` for NaN and the
     /// infinities (where Python raises).
     ///
@@ -643,10 +663,14 @@ impl Number {
             Repr::Int(i) => Some(i.clone()),
             Repr::Float(x) => x.is_finite().then(|| BigInt::from_f64(*x)),
             Repr::Decimal { neg, coeff, exp } => {
-                let mag = if *exp >= 0 {
+                let digits = coeff.to_string();
+                let mag = if coeff.is_zero() {
+                    BigInt::default()
+                } else if *exp >= 0 {
                     coeff.mul(&BigInt::pow10(exp.unsigned_abs()))
                 } else {
-                    coeff.div_trunc(&BigInt::pow10(exp.unsigned_abs()))
+                    let whole = digits.len().saturating_sub(exp.unsigned_abs() as usize);
+                    BigInt::parse(&digits[..whole]).unwrap_or_default()
                 };
                 Some(if *neg { mag.negate() } else { mag })
             }
@@ -654,9 +678,20 @@ impl Number {
         }
     }
 
-    /// `False` only for a float NaN or infinity.
+    /// `false` for a float NaN or infinity and for a decimal too large for a float, which
+    /// humanize shows as infinity too.
     pub(crate) fn is_finite(&self) -> bool {
-        !matches!(self.0, Repr::Float(x) if !x.is_finite())
+        match &self.0 {
+            Repr::Float(_) | Repr::Decimal { .. } => self.to_f64().is_finite(),
+            _ => true,
+        }
+    }
+
+    fn finite_int(&self) -> Result<BigInt, String> {
+        self.is_finite()
+            .then(|| self.trunc_int())
+            .flatten()
+            .ok_or_else(|| not_finite(self.to_f64()))
     }
 
     pub(crate) fn type_name(&self) -> &'static str {
@@ -668,7 +703,28 @@ impl Number {
         }
     }
 
-    fn exact(&self) -> Option<Exact> {
+    fn place(&self) -> Option<(i8, i64)> {
+        let len = |i: &BigInt| i.abs().to_string().len() as i64;
+        let (negative, zero, power) = match &self.0 {
+            Repr::Int(i) => (i.is_negative(), i.is_zero(), len(i)),
+            Repr::Float(x) if x.is_nan() => return None,
+            Repr::Float(x) if x.is_infinite() => (*x < 0.0, false, i64::MAX / 2),
+            Repr::Float(x) => (*x < 0.0, *x == 0.0, x.abs().log10().ceil() as i64),
+            Repr::Decimal { neg, coeff, exp } => {
+                (*neg, coeff.is_zero(), i64::from(*exp) + len(coeff))
+            }
+            Repr::Fraction { num, den } => {
+                (num.is_negative(), num.is_zero(), len(num) - len(den) + 1)
+            }
+        };
+        Some(match (zero, negative) {
+            (true, _) => (0, 0),
+            (_, true) => (-1, power),
+            _ => (1, power),
+        })
+    }
+
+    fn exact(&self, shift: i64) -> Option<Exact> {
         Some(match &self.0 {
             Repr::Int(i) => Exact::Finite(i.clone(), BigInt::one()),
             Repr::Float(x) if x.is_nan() => return None,
@@ -690,8 +746,9 @@ impl Number {
             }
             Repr::Decimal { neg, coeff, exp } => {
                 let c = if *neg { coeff.negate() } else { coeff.clone() };
-                let p = BigInt::pow10(exp.unsigned_abs());
-                if *exp >= 0 {
+                let exp = i64::from(*exp) + shift;
+                let p = BigInt::pow10(exp.unsigned_abs() as u32);
+                if exp >= 0 {
                     Exact::Finite(c.mul(&p), BigInt::one())
                 } else {
                     Exact::Finite(c, p)
@@ -710,12 +767,30 @@ impl PartialEq for Number {
 
 impl PartialOrd for Number {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        let decimal = |n: &Number| match n.0 {
+            Repr::Decimal { exp, .. } => Some(i64::from(exp)),
+            _ => None,
+        };
+        let exps = (decimal(self), decimal(other));
+        let mut shift = 0;
+        if exps.0.or(exps.1).is_some() {
+            let ((sign, a), (other_sign, b)) = (self.place()?, other.place()?);
+            if sign != other_sign || sign == 0 {
+                return Some(sign.cmp(&other_sign));
+            }
+            if (a - b).abs() > 3 {
+                return Some(if sign > 0 { a.cmp(&b) } else { b.cmp(&a) });
+            }
+            if let (Some(a), Some(b)) = exps {
+                shift = -a.min(b);
+            }
+        }
         let rank = |e: &Exact| match e {
             Exact::NegInf => 0,
             Exact::Finite(..) => 1,
             Exact::PosInf => 2,
         };
-        let (a, b) = (self.exact()?, other.exact()?);
+        let (a, b) = (self.exact(shift)?, other.exact(shift)?);
         Some(match (&a, &b) {
             (Exact::Finite(n1, d1), Exact::Finite(n2, d2)) => n1.mul(d2).cmp(&n2.mul(d1)),
             _ => rank(&a).cmp(&rank(&b)),
@@ -850,7 +925,7 @@ impl Default for IntWordOptions {
 /// Options of [`scientific`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScientificOptions {
-    /// Digits after the decimal point. Default: `2`.
+    /// Digits after the decimal point, at most 10,000,000. Default: `2`.
     pub precision: usize,
 }
 
@@ -892,7 +967,7 @@ impl Default for ClampOptions {
 pub struct MetricOptions {
     /// The base unit after the prefix (`"V"`, `"Hz"`). Default: `""`.
     pub unit: String,
-    /// The number of significant digits. Default: `3`.
+    /// The number of significant digits. Python's negative numbers act like `0`. Default: `3`.
     pub precision: usize,
 }
 
@@ -905,19 +980,30 @@ impl Default for MetricOptions {
     }
 }
 
+pub(crate) fn check_finite(x: f64) -> Result<(), Error> {
+    if x.is_nan() {
+        return Err(Error::NanToInteger);
+    }
+    if x.is_infinite() {
+        return Err(Error::Overflow(
+            "cannot convert float infinity to integer".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// An `n` for `ngettext` that picks the same plural form as `ceil(x)`: huge values keep their
 /// last six digits.
-fn plural_count(x: f64) -> i64 {
+fn plural_count(x: f64) -> Result<i64, Error> {
+    check_finite(x)?;
     let c = x.ceil();
     if c.abs() < 1e15 {
-        return c as i64;
-    }
-    if !c.is_finite() {
-        return 1_000_000_000;
+        return Ok(c as i64);
     }
     let digits = format!("{:.0}", c.abs());
     let tail: i64 = digits[digits.len() - 6..].parse().unwrap_or(0);
-    1_000_000_000 + tail
+    let n = 1_000_000_000 + tail;
+    Ok(if c < 0.0 { -n } else { n })
 }
 
 impl Locale {
@@ -932,9 +1018,9 @@ impl Locale {
     /// assert_eq!(fr.ordinal(1, &OrdinalOptions { gender: Gender::Female }), "1ère");
     /// ```
     pub fn ordinal(&self, value: impl Into<Number>, options: &OrdinalOptions) -> String {
-        let value = value.into();
-        let Some(int) = value.trunc_int() else {
-            return not_finite(value.to_f64());
+        let int = match value.into().finite_int() {
+            Ok(int) => int,
+            Err(text) => return text,
         };
         let rem = int.rem_floor(100);
         let digit = if (11..=13).contains(&rem) {
@@ -950,8 +1036,9 @@ impl Locale {
     }
 
     /// `intcomma`: the number with its thousands grouped (`1,000,000`), in this locale's
-    /// separators. `ndigits` rounds to that many decimals (the number is then a float, as in
-    /// Python); without it floats keep their shortest digits and exact decimals their own.
+    /// separators. `ndigits` rounds to that many decimals, at most 10,000,000 (an integer is then
+    /// a float, as in Python); without it floats keep their shortest digits and exact decimals
+    /// their own.
     ///
     /// ```
     /// use python_humanize_rs::Locale;
@@ -964,11 +1051,13 @@ impl Locale {
         if !value.is_finite() {
             return not_finite(value.to_f64());
         }
-        let spec = match ndigits {
-            Some(n) => format!(",.{n}f"),
-            None => ",".into(),
-        };
-        let result = pyfmt::format_value(&value, &spec).unwrap_or_else(|_| {
+        let ndigits = ndigits.map(|n| n.min(MAX_WIDTH));
+        let result = match (&value.0, ndigits) {
+            (Repr::Fraction { num, den }, Some(n)) => Ok(exact::fraction_places(num, den, n)),
+            (_, Some(n)) => pyfmt::format_value(&value, &format!(",.{n}f")),
+            _ => pyfmt::format_value(&value, ","),
+        }
+        .unwrap_or_else(|_| {
             // Python raises OverflowError for an int too large for a float; keep its digits.
             let int = pyfmt::format_value(&value, ",").unwrap_or_else(|_| value.to_string());
             match ndigits {
@@ -993,8 +1082,9 @@ impl Locale {
     /// `intword`: a large number in words (`1.2 million`, `8.1 decillion`, `1.0 googol`), after
     /// truncating it to an integer. Numbers below a thousand stay digits.
     ///
-    /// Fails when `format` is not a printf format Python can apply to one float, or when its
-    /// output does not read back as a float (`%.1f%%`).
+    /// Fails when `format` is not a printf format Python can apply to one float, when its output
+    /// does not read back as a finite float (`%.1f%%`), and when the number is an integer or
+    /// fraction too large for a float (Python's `OverflowError`).
     ///
     /// ```
     /// use python_humanize_rs::{IntWordOptions, Locale};
@@ -1007,8 +1097,10 @@ impl Locale {
         options: &IntWordOptions,
     ) -> Result<String, Error> {
         let value = value.into();
-        let Some(int) = value.trunc_int() else {
-            return Ok(not_finite(value.to_f64()));
+        value.check_float_range()?;
+        let int = match value.finite_int() {
+            Ok(int) => int,
+            Err(text) => return Ok(text),
         };
         let prefix = if int.is_negative() { "-" } else { "" };
         let int = int.abs();
@@ -1031,7 +1123,7 @@ impl Locale {
             }
         }
         let word = HUMAN_POWERS[ordinal];
-        let unit = self.ngettext(word, word, plural_count(rounded));
+        let unit = self.ngettext(word, word, plural_count(rounded)?);
         let number =
             pyfmt::percent(format, &[Arg::Float(rounded)])?.replace('.', self.decimal_separator());
         Ok(format!("{prefix}{number} {unit}"))
@@ -1047,9 +1139,9 @@ impl Locale {
     /// assert_eq!(de.apnumber(10), "10");
     /// ```
     pub fn apnumber(&self, value: impl Into<Number>) -> String {
-        let value = value.into();
-        let Some(int) = value.trunc_int() else {
-            return not_finite(value.to_f64());
+        let int = match value.into().finite_int() {
+            Ok(int) => int,
+            Err(text) => return text,
         };
         match int.to_i128() {
             Some(n @ 0..=9) => self.gettext(APNUMBER_WORDS[n as usize]).to_string(),
@@ -1193,7 +1285,7 @@ pub fn scientific(value: impl Into<Number>, options: &ScientificOptions) -> Stri
     if !x.is_finite() {
         return not_finite(x);
     }
-    let n = pyfmt::float_body(x, 'e', options.precision, false, false);
+    let n = pyfmt::float_body(x, 'e', options.precision.min(MAX_WIDTH), false, false);
     let n = if x.is_sign_negative() {
         format!("-{n}")
     } else {
@@ -1215,7 +1307,9 @@ pub fn scientific(value: impl Into<Number>, options: &ScientificOptions) -> Stri
 /// `clamp`: the number formatted with `format` (Python's `str.format`), or, when it is below
 /// `floor` or above `ceil`, that limit formatted after its token (`<0.01`, `>99%`).
 ///
-/// Fails when `format` is not one Python can apply to one number.
+/// Fails when `format` is not one Python can apply to one number, when the number is an integer
+/// or fraction too large for a float (Python's `OverflowError`), and when an exact decimal is
+/// compared with a limit that is NaN (`InvalidOperation`).
 ///
 /// ```
 /// use python_humanize_rs::{clamp, ClampOptions};
@@ -1227,53 +1321,99 @@ pub fn scientific(value: impl Into<Number>, options: &ScientificOptions) -> Stri
 /// ```
 pub fn clamp(value: impl Into<Number>, options: &ClampOptions) -> Result<String, Error> {
     let value = value.into();
-    if !value.is_finite() {
-        return Ok(not_finite(value.to_f64()));
+    let x = value.python_float()?;
+    if !x.is_finite() {
+        return Ok(not_finite(x));
     }
+    let is_beyond = |limit: &Number, side: Ordering| {
+        let order = value.partial_cmp(limit);
+        if order.is_none() && matches!(value.0, Repr::Decimal { .. }) {
+            return Err(invalid_operation());
+        }
+        Ok(order == Some(side))
+    };
     let (value, token) = match (&options.floor, &options.ceil) {
-        (Some(floor), _) if value < *floor => (floor, options.floor_token.as_str()),
-        (_, Some(ceil)) if value > *ceil => (ceil, options.ceil_token.as_str()),
+        (Some(floor), _) if is_beyond(floor, Ordering::Less)? => {
+            (floor, options.floor_token.as_str())
+        }
+        (_, Some(ceil)) if is_beyond(ceil, Ordering::Greater)? => {
+            (ceil, options.ceil_token.as_str())
+        }
         _ => (&value, ""),
     };
     let text = pyfmt::str_format(&options.format, &[FmtArg::Num(value)])?;
     Ok(format!("{token}{text}"))
 }
 
-/// Python's `round(x, ndigits)` for a float.
-fn py_round(x: f64, ndigits: usize) -> f64 {
-    format!("{x:.ndigits$}").parse().unwrap_or(x)
+const DECIMAL_DIGITS: usize = 28;
+
+fn invalid_operation() -> Error {
+    Error::InvalidFormat {
+        exception: "decimal.InvalidOperation",
+        message: "[<class 'decimal.InvalidOperation'>]".into(),
+    }
 }
 
-/// `value / 10**exponent` as Python computes it for an int or float `value`.
-fn div_pow10(value: &Number, exponent: i32) -> f64 {
-    if exponent < 0 {
-        return value.to_f64() / 10f64.powf(f64::from(exponent));
-    }
-    let power = BigInt::pow10(exponent.unsigned_abs());
-    match &value.0 {
-        Repr::Int(i) => i.true_div(&power),
-        _ => value.to_f64() / power.to_f64(),
-    }
+fn scale_down(value: &Number, power: u32) -> Number {
+    let ten = || BigInt::pow10(power);
+    Number(match &value.0 {
+        Repr::Int(i) => Repr::Float(i.true_div(&ten())),
+        Repr::Float(x) => Repr::Float(x / ten().to_f64()),
+        Repr::Decimal { neg, coeff, exp } => {
+            let exp = i64::from(*exp) - i64::from(power);
+            let mut digits = coeff.to_string();
+            let mut rounded = exp;
+            if digits.len() > DECIMAL_DIGITS {
+                (digits, rounded) = exact::round_places(&digits, exp, DECIMAL_DIGITS);
+            }
+            Repr::Decimal {
+                neg: *neg,
+                coeff: BigInt::parse(&digits).unwrap_or_default(),
+                exp: rounded as i32,
+            }
+        }
+        Repr::Fraction { num, den } => return Number::fraction(num.clone(), den.mul(&ten())),
+    })
+}
+
+fn fixed(value: &Number, digits: usize) -> Result<String, Error> {
+    let Repr::Float(x) = value.0 else {
+        return pyfmt::format_value(value, &format!(".{digits}f"));
+    };
+    pyfmt::check_precision(digits)?;
+    let body = pyfmt::float_body(x, 'f', digits, false, false);
+    Ok(if x.is_sign_negative() {
+        format!("-{body}")
+    } else {
+        body
+    })
 }
 
 /// `metric`: the number with a metric SI prefix and `unit` (`1.50 kV`, `220 μF`), keeping
 /// `precision` significant digits. Numbers too large or small for a prefix use
 /// [`scientific`].
 ///
-/// Fails when such a number meets `precision: 0` (Python asks `scientific` for `-1` digits).
+/// Exact decimals and fractions round exactly, half to even. Below 1 they count as floats;
+/// Python does the same for a `Fraction` and raises `TypeError` for a `Decimal`.
+///
+/// Fails when a number too large or small for a prefix meets `precision: 0` (Python asks
+/// `scientific` for `-1` digits), when an exact decimal needs more than 28 digits
+/// (`InvalidOperation`), and when the number is an integer or fraction too large for a float
+/// (`OverflowError`).
 ///
 /// ```
-/// use python_humanize_rs::{metric, MetricOptions};
+/// use python_humanize_rs::{metric, MetricOptions, Number};
 /// let volts = MetricOptions { unit: "V".into(), ..Default::default() };
 /// assert_eq!(metric(1500, &volts).unwrap(), "1.50 kV");
 /// assert_eq!(metric(220e-6, &MetricOptions { unit: "F".into(), ..Default::default() }).unwrap(), "220 μF");
 /// assert_eq!(metric(1e40, &MetricOptions::default()).unwrap(), "1.00 x 10⁴⁰");
+/// let exact: Number = "2.675".parse().unwrap();
+/// assert_eq!(metric(exact, &volts).unwrap(), "2.68 V");
 /// ```
 pub fn metric(value: impl Into<Number>, options: &MetricOptions) -> Result<String, Error> {
     let value = value.into();
     let unit = options.unit.as_str();
-    let precision = options.precision as i64;
-    let x = value.to_f64();
+    let x = value.python_float()?;
     if !x.is_finite() {
         return Ok(not_finite(x));
     }
@@ -1283,24 +1423,39 @@ pub fn metric(value: impl Into<Number>, options: &MetricOptions) -> Result<Strin
         0
     };
     if !(-30..33).contains(&exponent) {
-        let Some(digits) = options.precision.checked_sub(1) else {
-            return Err(Error::InvalidFormat {
-                exception: "ValueError",
-                message: "Format specifier missing precision".into(),
-            });
+        let Some(precision) = options.precision.checked_sub(1) else {
+            return Err(pyfmt::value_error("Format specifier missing precision"));
         };
-        let text = scientific(x, &ScientificOptions { precision: digits });
+        pyfmt::check_precision(precision)?;
+        let text = scientific(x, &ScientificOptions { precision });
         return Ok(format!("{text}{unit}"));
     }
-    let old_bucket = exponent.div_euclid(3) * 3;
-    let mut v = div_pow10(&value, old_bucket);
-    let digits_for = |e: i32| (precision - i64::from(e.rem_euclid(3)) - 1).max(0) as usize;
+    let digits_for = |e: i32| {
+        options
+            .precision
+            .saturating_sub(e.rem_euclid(3) as usize + 1)
+    };
     let mut digits = digits_for(exponent);
-    if exponent < 30 && py_round(v.abs(), digits) >= 10f64.powi(exponent.rem_euclid(3) + 1) {
+    let mut scaled = match u32::try_from(exponent) {
+        Ok(e) => scale_down(&value, e / 3 * 3),
+        Err(_) => Number::from(x / 10f64.powf(f64::from(exponent.div_euclid(3) * 3))),
+    };
+    let quantized = exponent < 30 && matches!(scaled.0, Repr::Decimal { .. }) && x != 0.0;
+    if quantized && digits >= DECIMAL_DIGITS {
+        return Err(invalid_operation());
+    }
+    let whole = |text: &str| text.bytes().filter(u8::is_ascii_digit).count() - digits;
+    let mut text = fixed(&scaled, digits)?;
+    if quantized && whole(&text) + digits > DECIMAL_DIGITS {
+        return Err(invalid_operation());
+    }
+    if exponent < 30 && whole(&text) > exponent.rem_euclid(3) as usize + 1 {
         exponent += 1;
-        let new_bucket = exponent.div_euclid(3) * 3;
-        v /= 10f64.powi(new_bucket - old_bucket);
         digits = digits_for(exponent);
+        if exponent.rem_euclid(3) == 0 {
+            scaled = scale_down(&scaled, 3);
+        }
+        text = fixed(&scaled, digits)?;
     }
     let prefix = if exponent >= 3 {
         ["k", "M", "G", "T", "P", "E", "Z", "Y", "R", "Q"][(exponent / 3 - 1) as usize]
@@ -1309,12 +1464,10 @@ pub fn metric(value: impl Into<Number>, options: &MetricOptions) -> Result<Strin
     } else {
         ""
     };
-    let body = pyfmt::float_body(v, 'f', digits, false, false);
-    let sign = if v.is_sign_negative() { "-" } else { "" };
     let space = if (unit.is_empty() && prefix.is_empty()) || ["°", "′", "″"].contains(&unit) {
         ""
     } else {
         " "
     };
-    Ok(format!("{sign}{body}{space}{prefix}{unit}"))
+    Ok(format!("{text}{space}{prefix}{unit}"))
 }

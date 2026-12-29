@@ -59,6 +59,10 @@ def enc(v):
         return {"$decimal": str(v)}
     if isinstance(v, fractions.Fraction):
         return {"$fraction": [str(v.numerator), str(v.denominator)]}
+    if isinstance(v, range):
+        return {"$range": [str(v.start), str(v.stop), str(v.step)]}
+    if isinstance(v, bytes):
+        return {"$bytes": list(v)}
     if isinstance(v, dict):
         return {k: enc(x) for k, x in v.items()}
     raise TypeError(type(v))
@@ -397,7 +401,313 @@ def gen_precisedelta():
         case("precisedelta", None, NOW, 3600.5, unit)
 
 
+DECIMALS = [decimal.Decimal(s) for s in (
+    "0", "-0", "0.00", "0E+5", "1", "-1", "1.0", "1.5", "2.675", "-2.675", "62.85", "9.995",
+    "99.95", "999.5", "999.95", "1234.50", "-1234567.125", "999999.95", "1E+5", "1E+15",
+    "1.10E+21", "9.995E+32", "1E+33", "2.5000000000000000000001", "1234567890.12345678901234567",
+    "12345678901234567890123456789012345", "1E+400", "-1E+400", "NaN", "-NaN", "Infinity",
+    "-Infinity")]
+SMALL_DECIMALS = [decimal.Decimal(s) for s in (
+    "0.5", "-0.5", "0.995", "0.0001", "-0.004", "1.10E-7", "5E-324", "1E-400")]
+FRACTIONS = [fractions.Fraction(n, d) for n, d in (
+    (0, 1), (1, 1), (5, 1), (-3, 1), (1, 2), (1, 3), (-7, 2), (22, 7), (1, 8), (-1, 1000),
+    (107, 40), (1257, 20), (1999, 2), (1999, 200), (123456789, 1000), (10**12, 7),
+    (-(10**40), 3), (1, 10**40), (10**33, 1), (10**400, 1), (-(10**400), 7))]
+TINY = [fractions.Fraction(n, 10**d) for n, d in (
+    (1, 400), (49745526737263427951, 328), (22250738585072014, 324), (5, 324), (3, 324),
+    (74109846876186981626485318930233205854758970392148714663837852375101326090531312779794975455,
+     415), (247032822920623272088284396434110686182, 362))]
+EXACT = DECIMALS + SMALL_DECIMALS + FRACTIONS
+
+
+def gen_exact_metric():
+    for v in DECIMALS + FRACTIONS:
+        for p in (None, 1, 2, 4, 6, 0, -1, -4):
+            case("metric", v, "V", p)
+    for v in (decimal.Decimal("1.5"), decimal.Decimal("-1234567.125"), fractions.Fraction(22, 7)):
+        for p in (27, 28, 29, 30, 31, 40, 2.7, True, float("nan"), float("inf")):
+            case("metric", v, "", p)
+    for v in (0, 5, 100, 999.5, 1500, 1e33, 1e-31, -2.5e-7):
+        for p in (-1, -2, -5, 0.5, -1.5, 2.7, True, float("nan"), float("inf"), 1e21, 29, 40):
+            case("metric", v, "V", p)
+    for v in (10**309, 10**400, -(10**400)):
+        for p in (None, 0, 5):
+            case("metric", v, "", p)
+
+
+def gen_exact_clamp():
+    formats = ["{}", "{:.2f}", "{:.0f}", "{:.3g}", "{:.2e}", "{:.3}", "{:,}", "{:_}", "{:_.2f}",
+               "{:,.2f}", "{:.1%}", "{:%}", "{:f}", "{:F}", "{:e}", "{:E}", "{:g}", "{:G}",
+               "{:n}", "{:d}", "{:x}", "{:s}", "{:c}", "{:q}", "{:#.0f}", "{:#.3g}", "{:z.1f}",
+               "{:+.2f}", "{: .2f}", "{:012.2f}", "{:012,.2f}", "{:012}", "{:<12.2f}|",
+               "{:^12}|", "{:*^12.1f}", "{:0=12.1f}", "{:=+12.1f}", "{:<012.2f}", "{:.20e}",
+               "{:.30f}", "{:.30g}", "{:.0e}", "{:.0g}", "{!r}", "{!s:>9}", "{0.real}",
+               "{0.imag}", "{0.numerator}", "{0.denominator}", "{0.foo}", "{0[0]}", "{:d}}"]
+    for v in EXACT:
+        for f in formats:
+            case("clamp", v, f)
+    limits = [None, 1, 2.5, decimal.Decimal("2.68"), fractions.Fraction(5, 2), 10**400]
+    for v in (decimal.Decimal("2.675"), fractions.Fraction(107, 40), 2.675, 3, 10**400):
+        for floor, ceil in itertools.product(limits, limits):
+            case("clamp", v, "{:.2f}", floor, ceil)
+            case("clamp", v, None, floor, ceil)
+    for v in (5, 1.5, 10**400, decimal.Decimal("2.675"), fractions.Fraction(22, 7)):
+        for f in ("{:.\u0662f}", "{:\uff15_}", "{:+\uff15}", "{\uff15}", "{:.3\uff15}", "{:0\u0668.1f}",
+                  "{:,\u0000}", "{:\u0000}", "{0.real\t}", "{0.a\u200bb}", "{0.real:.1f}", "{:.}"):
+            case("clamp", v, f)
+        case("clamp", v, "{:.2f}", "", 10)
+        case("clamp", v, "{:.2f}", 1, "x")
+    for v in (5, 1.5):
+        for f in ("{:.1000000000000000000f}", "{:.99999999999999999999f}", "{:99999999999999999999}"):
+            case("clamp", v, f)
+
+
+def gen_exact_text():
+    for v in EXACT + TINY:
+        case("ordinal", None, v)
+        case("apnumber", None, v)
+        case("fractional", v)
+        case("naturaldelta", None, v)
+        case("naturaltime", None, NOW, v)
+        case("precisedelta", None, NOW, v)
+        for p in (None, 0, 1, 17, 30):
+            case("scientific", v, p)
+        for loc in (None, "de_DE", "lv"):
+            case("intword", loc, v)
+            case("naturalsize", loc, v)
+            for nd in (None, 0, 1, 2, 30, -1):
+                case("intcomma", loc, v, nd)
+    for v in (1.5, 1234567, 10**400, decimal.Decimal("1234.5"), fractions.Fraction(22, 7)):
+        for nd in (True, False, "2", "05", "\u0662", "x", "", 2.5, decimal.Decimal(2)):
+            case("intcomma", None, v, nd)
+    for unit in (None, "milliseconds", "microseconds"):
+        for v in (decimal.Decimal("0.0015"), decimal.Decimal("90.5"), fractions.Fraction(3, 2000)):
+            case("naturaldelta", None, v, None, unit)
+            case("naturaltime", None, NOW, v, None, None, unit)
+    for v in ("\u0665", "1_000", " 12 ", "\u0661\u0662\u0663", "1.5", "1__0", ""):
+        case("naturaldelta", None, v)
+
+
+def gen_long_formats():
+    exact = (decimal.Decimal("1.5"), fractions.Fraction(3, 2))
+    for v in (1.5, 1500):
+        case("naturalsize", None, v, None, None, "%.70000f")
+        case("intword", None, v, "%.70000f")
+        case("scientific", v, 70000)
+        case("clamp", v, "{:.70000f}")
+        case("clamp", v, "{:>70000}")
+        case("intcomma", None, v, 70000)
+        case("metric", v, "", 70000)
+        case("precisedelta", None, NOW, v, None, None, "%.70000f")
+    for v in exact:
+        case("clamp", v, "{:.70000f}")
+        case("intcomma", None, v, 4299)
+        case("intcomma", None, v, 4400)
+        case("metric", v, "", 4299)
+        case("metric", v, "", 4400)
+    for f in ("%.1000000000000000000f", "%9223372036854775808f", "%99999999999999999999.1f",
+              "%.99999999999999999999f"):
+        case("naturalsize", None, 1500, None, None, f)
+        case("intword", None, 1500, f)
+        case("precisedelta", None, NOW, 90, None, None, f)
+    for n in (10**18, 2**63):
+        for v in (1.5, 1500):
+            case("intcomma", None, v, n)
+            case("scientific", v, n)
+        case("metric", 1.5, "", n)
+
+
+def gen_read_back():
+    formats = ["%.1fe999", "-%.1fe999", "nan%.0s", "inf%.0s", "%.1f\x1c", "\x1c%.1f", "%.1f\u061c",
+               "\uff15%u", "\u0663%.1e", "%.1f\u0665", "%.0f_1", "%.0fe5", "1%.1f", " %.1f ", "-%.1f",
+               "%.1f\u200b", "%.1f\xa0", "%.14E", "-%.14E_1", "%.1s", "%5.3s|", "%r!", "%.20i"]
+    for f in formats:
+        for v in (0, 1500, 1_000_000, -2_500_000, 1e40):
+            case("intword", None, v, f)
+            case("naturalsize", None, v, None, None, f)
+        for d in (dt.timedelta(seconds=90), dt.timedelta(seconds=1, microseconds=500000), 3600):
+            case("precisedelta", None, NOW, d, None, None, f)
+    for loc in ("ru_RU", "ar", "lv", "pl_PL", "fr_FR", "de_DE"):
+        for v in (779325.00926, -779325.00926, -3374578296463996604900451884176618139119):
+            for f in ("%.14E", "-%.14E", "-%.18E_1", "%.0f", "-%.0f"):
+                case("intword", loc, v, f)
+
+
+def gen_date_formats():
+    days = [dt.date(2023, 3, 5), dt.date(2024, 12, 30), dt.date(2012, 2, 29), dt.date(1000, 1, 1),
+            dt.date(9999, 12, 31), dt.datetime(2023, 7, 9, 15, 4, 5, 123456),
+            dt.datetime(2023, 11, 5, 0, 9, 8), dt.datetime(2021, 1, 3, 12, 0, 1),
+            dt.datetime(2021, 1, 3, 8, tzinfo=dt.timezone(dt.timedelta(hours=-4))),
+            dt.datetime(2020, 10, 9, 9, 9, 9, tzinfo=dt.timezone.utc),
+            dt.datetime(2020, 10, 9, tzinfo=dt.timezone(dt.timedelta(hours=5, minutes=30, seconds=15)))]
+    formats = ["%-d %B", "%-d %b %Y", "%-d. %B %Y", "%-m/%-d/%Y", "%-d.%-m.", "%a, %-d %b", "%F",
+               "%D", "%h", "%h %e", "%-I:%M %p", "%-I %p", "%-H:%M", "%R", "%T", "%r", "%k|%l",
+               "%-k|%-l|%0k|%0l", "%C", "%g|%G", "%e|%-e|%0e", "%_d|%_m|%_H|%_I|%_M|%_S",
+               "%-M|%-S|%-j", "%_j|%0j|%j", "%-U|%-W|%-V", "%_U|%_W|%_V", "%0d|%0m|%0H",
+               "%-u|%-w|%u|%w", "%n%t|", "%:z|%z|%Z", "%Ec", "%EC|%Ex|%EX|%Ey|%EY",
+               "%Od|%Oe|%Om|%OH|%OI|%OM|%OS", "%Ou|%OU|%OV|%Ow|%OW|%Oy", "%-d%%", "%%-d", "100%%",
+               "%-Z|%_Z|%0Z|%OZ|%EZ|", "%-z|%0z|%_z|%Oz|%Ez|", "%Ob|%Oh|%OB",
+               "%Oj|%Ok|%Ol|%OC|%Og|%OG", "%On%Ot|%ER|%OR|%OT|%Er|%Eu|%Ep"]
+    for f in formats:
+        for d in days:
+            case("naturalday", None, NOW, d, f)
+        case("naturalday", None, NOW, NOW.date(), f)
+        case("naturalday", "de_DE", NOW, days[0], f)
+    for d in days:
+        if d.year > 1901:
+            case("naturalday", None, NOW, d, "%s|%-s|%_s|%Os|%Es")
+    for f in (0, 5, 1.5, [], True):
+        for d in (-1, 0, 1, 2):
+            case("naturalday", None, NOW, NOW.date() + dt.timedelta(days=d), f)
+            case("naturalday", "nb", NOW, NOW.date() + dt.timedelta(days=d), f)
+
+
+def gen_local_clock():
+    utc = NOW.replace(tzinfo=dt.timezone.utc)
+    ago = [dt.timedelta(minutes=5), dt.timedelta(hours=3), dt.timedelta(days=2),
+           dt.timedelta(minutes=-5), dt.timedelta(hours=-20)]
+    for off in (None, 0, -18000, 10800, 19800, -34200, 50400, -43200, 20715, 86399, -86399):
+        zone = dt.timezone(dt.timedelta(seconds=off or 0))
+        local = utc.astimezone(zone).replace(tzinfo=None)
+        for d in ago:
+            for v in (local - d, utc - d, (utc - d).astimezone(zone), d):
+                case("naturaltime", None, local, v, None, None, None, None, off)
+                for when in (local, utc, utc.astimezone(zone) - dt.timedelta(hours=1)):
+                    case("naturaltime", None, local, v, None, None, None, when, off)
+        case("naturaltime", "fr_FR", local, local - ago[0], None, None, None, None, off)
+        case("naturaltime", None, local, 90, None, None, None, local.date(), off)
+        case("naturalday", None, local, dt.date(2023, 3, 5), "%s", off)
+        for d in (-200, -1, 0, 1, 2):
+            day = local.date() + dt.timedelta(days=d)
+            late = dt.datetime.combine(day, dt.time(23, 45))
+            for v in (day, late, late.replace(tzinfo=dt.timezone.utc), late.replace(tzinfo=zone)):
+                case("naturalday", None, local, v, None, off)
+                case("naturaldate", None, local, v, off)
+    for bad in (86400, -86400, True, "3600", 1.5):
+        case("naturaltime", None, NOW, 5, None, None, None, None, bad)
+        case("naturalday", None, NOW, NOW.date(), None, bad)
+        case("naturaldate", None, NOW, NOW.date(), bad)
+
+
+def gen_whens():
+    dates = [dt.date(2020, 1, 1), NOW.date(), dt.date(9999, 12, 31)]
+    for when in dates:
+        for v in (5, 90.5, dt.timedelta(days=2), NOW, NOW.replace(tzinfo=dt.timezone.utc), "x"):
+            case("naturaltime", None, NOW, v, None, None, None, when)
+    for h in (0, 1, 12, 23):
+        for off in (0, 3, -5):
+            zone = dt.timezone(dt.timedelta(hours=off))
+            case("naturaltime", None, NOW, dt.datetime(1, 1, 1, h, tzinfo=zone))
+            case("naturaltime", None, NOW, dt.datetime(1, 1, 2, h, tzinfo=zone))
+            case("naturaltime", None, NOW, dt.datetime(9999, 12, 31, h, tzinfo=zone))
+
+
+def gen_odd_units():
+    units = ["Minutes", "DAYS", "days", "Years", "hours", "months", "se\u200dconds", "days\u200b",
+             "\u0378", "\U0001f642", "sec onds", "\x1c", "it's", 'say "days"', "\u00df", ""]
+    for unit in units:
+        for v in (1.5, dt.timedelta(days=2), "x", float("nan")):
+            case("naturaldelta", None, v, None, unit)
+            case("naturaltime", None, NOW, v, None, None, unit)
+            case("precisedelta", None, NOW, v, unit)
+    everything = ["years", "months", "days", "hours", "minutes", "seconds"]
+    for d in (dt.timedelta(days=15), dt.timedelta(days=999_999_999), dt.timedelta(0)):
+        for unit in ("years", "bogus"):
+            for f in (-1, 5, [], None, "%d", "%q", "%.1f"):
+                case("precisedelta", None, NOW, d, unit, everything, f)
+        for f in ([], None, "%d", "%q", "%.1f"):
+            case("precisedelta", None, NOW, d, "milliseconds", everything, f)
+
+
+def gen_examples():
+    case("intcomma", None, 995546687308442.25)
+    case("natural_list", [995546687308442.25])
+    for v in (10**100 - 1, 10**100 - 10**85, -(10**100 - 1)):
+        case("intword", None, v)
+    for v in (1234, -1234, 1234.5, float("inf")):
+        case("clamp", v, "{:08,}")
+    for v in (-3, -11, -12, -21, -112, -113):
+        case("ordinal", None, v)
+    for v in (decimal.Decimal("1.10"), decimal.Decimal("-0")):
+        for nd in (None, 2):
+            case("intcomma", None, v, nd)
+    case("intcomma", "de_DE", "1234567.125", 2)
+    for v in (True, False):
+        for f in (None, "{}", "{:d}", "{:.2f}", "{!s}", "{:>6}"):
+            case("clamp", v, f)
+    for v in (1.5e-6, 2.5e-6, 3.5e-6, 1e14, -1e14, 1e20):
+        case("naturaldelta", None, v, None, "microseconds")
+        case("naturaltime", None, NOW, v, None, None, "microseconds")
+        case("precisedelta", None, NOW, v, "microseconds")
+    case("naturaldelta", None, "abc", None, "bogus")
+    case("naturaltime", None, NOW, "abc", None, None, "bogus")
+    case("precisedelta", None, NOW, "abc", "bogus")
+    for loc in ("fr", "iw", "fran\u00e7ais", "ar_SA.UTF-8", "german", "german.iso88591", "zh_cn.big5",
+                "nb_NO", "de@euro", "fr_CA", "./fr_FR", "xx/../fr_FR", "fr_FR/../de_DE", "C",
+                "POSIX", "", "english"):
+        case("activate", loc)
+        case("thousands_separator", loc)
+        case("decimal_separator", loc)
+        case("intword", loc, 1_200_000)
+        case("naturalsize", loc, 3_000_000)
+
+
+def gen_other_lists():
+    for v in (range(1, 4), range(0), range(5), range(10, 0, -3), b"ab", b"", b"a", bytes([0, 255, 7])):
+        case("natural_list", v)
+
+
+def gen_nan_limits():
+    nan = float("nan")
+    values = (decimal.Decimal("2.675"), decimal.Decimal(-1), fractions.Fraction(22, 7), 2.675, 3)
+    for v in values:
+        for f in (None, "{:.2f}", "{:q}", "{0.foo}", -1):
+            for floor, ceil in ((nan, None), (None, nan), (nan, 1), (1, nan), (nan, "0"), ("0", nan)):
+                case("clamp", v, f, floor, ceil)
+        for f in ("{0[0]x}", "{0[0].real}", "{0.real[0]x}", "{0.foo[0]x}", "{0[0", "{0[]x}"):
+            case("clamp", v, f)
+    for f in (0, 1.5, True, [], {"a": 1}):
+        for v in (nan, float("inf"), 0, 1500):
+            case("naturalsize", None, v, None, None, f)
+
+
+def gen_reported():
+    before = NOW - dt.timedelta(microseconds=500)
+    case("natural_list", range(3))
+    case("metric", decimal.Decimal("2.675"))
+    case("metric", fractions.Fraction(2675, 1000))
+    case("metric", 5, "", -1)
+    case("metric", 100, "", float("nan"))
+    case("metric", 100, "", 1e21)
+    case("metric", 1e-31, "V", 1e21)
+    case("naturalday", None, NOW, dt.date(2023, 3, 5), "%-m/%Y")
+    case("naturalsize", None, 1025, None, None, "\uff15%u")
+    case("naturalsize", None, 1500, None, None, 5)
+    case("naturalsize", None, -1500, None, True, [])
+    case("intword", None, 99999, "\u0663%.1e")
+    case("intword", None, 1000, "nan%.0s")
+    case("intword", None, 1000, "inf%.0s")
+    case("intword", None, 1000, "%.1f\x1c")
+    case("clamp", -5, "{:\uff15_}")
+    case("clamp", 0.0001, "{:,\u0000}")
+    case("clamp", 10, "{:+\uff15}")
+    case("clamp", 1, "{\uff15}")
+    case("clamp", 5, "{0.real\t}", 0.01)
+    case("clamp", 0, "{:.3\uff15}")
+    case("intcomma", None, 1.5, 3_000_000_000)
+    case("intcomma", "lv", decimal.Decimal("1.1"), False)
+    case("intcomma", "lv", fractions.Fraction(-7, 2), -3)
+    case("naturaldelta", None, 5, None, "Minutes")
+    case("naturaldelta", None, 1.5, None, "SEC\u200dNDS")
+    case("naturaltime", "zh_CN", NOW, before, None, True, "SECON\u2028S")
+    case("precisedelta", None, NOW, 1, "day\u200d")
+    case("precisedelta", None, NOW, dt.timedelta(days=999_999_999), "milliseconds", format=[])
+
+
 for gen in (gen_i18n, gen_ordinal, gen_intcomma, gen_intword, gen_apnumber, gen_fractional,
             gen_scientific, gen_clamp, gen_metric, gen_naturalsize, gen_natural_list,
-            gen_naturaldelta, gen_naturaltime, gen_naturalday, gen_precisedelta):
+            gen_naturaldelta, gen_naturaltime, gen_naturalday, gen_precisedelta, gen_exact_metric,
+            gen_exact_clamp, gen_exact_text, gen_long_formats, gen_read_back, gen_date_formats,
+            gen_local_clock, gen_whens, gen_odd_units, gen_other_lists, gen_examples,
+            gen_nan_limits, gen_reported):
     gen()

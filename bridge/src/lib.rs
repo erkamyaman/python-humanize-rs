@@ -17,7 +17,7 @@ use pynum::Num;
 
 fn error(message: String) -> PyErr {
     use pyo3::exceptions as e;
-    const ORIGINAL_PACKAGES: &[&str] = &["humanize_verify"];
+    const ORIGINAL_PACKAGES: &[&str] = &["humanize_verify", "decimal"];
     /// The subclass that prints the message, made once per original class and kept, so every raise
     /// of the class gives the same type. It pickles through `_unpickled_error`, since pickle looks the
     /// name up and finds the original.
@@ -603,6 +603,7 @@ fn naturaltime_inner(
     months: Option<Bound<'_, PyAny>>,
     minimum_unit: Option<Bound<'_, PyAny>>,
     when: Option<Bound<'_, PyAny>>,
+    local_offset: Option<Bound<'_, PyAny>>,
 ) -> Result<serde_json::Value, String> {
     let locale: serde_json::Value = crate::pyconv::FromPy::from_py(&locale)?;
     let now: serde_json::Value = crate::pyconv::FromPy::from_py(&now)?;
@@ -623,13 +624,26 @@ fn naturaltime_inner(
         None => None,
         Some(v) => Some(crate::pyconv::FromPy::from_py(v)?),
     };
-    let out = port::naturaltime(locale, now, value, future, months, minimum_unit, when)?;
+    let local_offset: Option<serde_json::Value> = match &local_offset {
+        None => None,
+        Some(v) => Some(crate::pyconv::FromPy::from_py(v)?),
+    };
+    let out = port::naturaltime(
+        locale,
+        now,
+        value,
+        future,
+        months,
+        minimum_unit,
+        when,
+        local_offset,
+    )?;
     Ok(out)
 }
 
 /// `naturaltime`.
 #[pyfunction]
-#[pyo3(name = "naturaltime", signature = (locale, now, value, future=None, months=None, minimum_unit=None, when=None))]
+#[pyo3(name = "naturaltime", signature = (locale, now, value, future=None, months=None, minimum_unit=None, when=None, local_offset=None))]
 fn naturaltime_py(
     py: Python<'_>,
     locale: Bound<'_, PyAny>,
@@ -639,10 +653,20 @@ fn naturaltime_py(
     months: Option<Bound<'_, PyAny>>,
     minimum_unit: Option<Bound<'_, PyAny>>,
     when: Option<Bound<'_, PyAny>>,
+    local_offset: Option<Bound<'_, PyAny>>,
 ) -> PyResult<Py<PyAny>> {
-    naturaltime_inner(locale, now, value, future, months, minimum_unit, when)
-        .map_err(error)
-        .and_then(|v| crate::pyconv::ToPy::into_py(v, py))
+    naturaltime_inner(
+        locale,
+        now,
+        value,
+        future,
+        months,
+        minimum_unit,
+        when,
+        local_offset,
+    )
+    .map_err(error)
+    .and_then(|v| crate::pyconv::ToPy::into_py(v, py))
 }
 
 fn naturalday_inner(
@@ -650,6 +674,7 @@ fn naturalday_inner(
     now: Bound<'_, PyAny>,
     value: Bound<'_, PyAny>,
     format: Option<Bound<'_, PyAny>>,
+    local_offset: Option<Bound<'_, PyAny>>,
 ) -> Result<serde_json::Value, String> {
     let locale: serde_json::Value = crate::pyconv::FromPy::from_py(&locale)?;
     let now: serde_json::Value = crate::pyconv::FromPy::from_py(&now)?;
@@ -658,21 +683,26 @@ fn naturalday_inner(
         None => None,
         Some(v) => Some(crate::pyconv::FromPy::from_py(v)?),
     };
-    let out = port::naturalday(locale, now, value, format)?;
+    let local_offset: Option<serde_json::Value> = match &local_offset {
+        None => None,
+        Some(v) => Some(crate::pyconv::FromPy::from_py(v)?),
+    };
+    let out = port::naturalday(locale, now, value, format, local_offset)?;
     Ok(out)
 }
 
 /// `naturalday`.
 #[pyfunction]
-#[pyo3(name = "naturalday", signature = (locale, now, value, format=None))]
+#[pyo3(name = "naturalday", signature = (locale, now, value, format=None, local_offset=None))]
 fn naturalday_py(
     py: Python<'_>,
     locale: Bound<'_, PyAny>,
     now: Bound<'_, PyAny>,
     value: Bound<'_, PyAny>,
     format: Option<Bound<'_, PyAny>>,
+    local_offset: Option<Bound<'_, PyAny>>,
 ) -> PyResult<Py<PyAny>> {
-    naturalday_inner(locale, now, value, format)
+    naturalday_inner(locale, now, value, format, local_offset)
         .map_err(error)
         .and_then(|v| crate::pyconv::ToPy::into_py(v, py))
 }
@@ -681,24 +711,30 @@ fn naturaldate_inner(
     locale: Bound<'_, PyAny>,
     now: Bound<'_, PyAny>,
     value: Bound<'_, PyAny>,
+    local_offset: Option<Bound<'_, PyAny>>,
 ) -> Result<serde_json::Value, String> {
     let locale: serde_json::Value = crate::pyconv::FromPy::from_py(&locale)?;
     let now: serde_json::Value = crate::pyconv::FromPy::from_py(&now)?;
     let value: serde_json::Value = crate::pyconv::FromPy::from_py(&value)?;
-    let out = port::naturaldate(locale, now, value)?;
+    let local_offset: Option<serde_json::Value> = match &local_offset {
+        None => None,
+        Some(v) => Some(crate::pyconv::FromPy::from_py(v)?),
+    };
+    let out = port::naturaldate(locale, now, value, local_offset)?;
     Ok(out)
 }
 
 /// `naturaldate`.
 #[pyfunction]
-#[pyo3(name = "naturaldate", signature = (locale, now, value))]
+#[pyo3(name = "naturaldate", signature = (locale, now, value, local_offset=None))]
 fn naturaldate_py(
     py: Python<'_>,
     locale: Bound<'_, PyAny>,
     now: Bound<'_, PyAny>,
     value: Bound<'_, PyAny>,
+    local_offset: Option<Bound<'_, PyAny>>,
 ) -> PyResult<Py<PyAny>> {
-    naturaldate_inner(locale, now, value)
+    naturaldate_inner(locale, now, value, local_offset)
         .map_err(error)
         .and_then(|v| crate::pyconv::ToPy::into_py(v, py))
 }

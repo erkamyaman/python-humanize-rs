@@ -9,7 +9,7 @@
     {
       "name": "activate",
       "file": "src/humanize_verify.py",
-      "line": 67,
+      "line": 135,
       "params": [
         {
           "name": "locale",
@@ -27,7 +27,7 @@
     {
       "name": "thousands_separator",
       "file": "src/humanize_verify.py",
-      "line": 72,
+      "line": 140,
       "params": [
         {
           "name": "locale",
@@ -45,7 +45,7 @@
     {
       "name": "decimal_separator",
       "file": "src/humanize_verify.py",
-      "line": 76,
+      "line": 144,
       "params": [
         {
           "name": "locale",
@@ -63,7 +63,7 @@
     {
       "name": "naturalsize",
       "file": "src/humanize_verify.py",
-      "line": 80,
+      "line": 148,
       "params": [
         {
           "name": "locale",
@@ -108,7 +108,7 @@
     {
       "name": "natural_list",
       "file": "src/humanize_verify.py",
-      "line": 86,
+      "line": 154,
       "params": [
         {
           "name": "items",
@@ -126,7 +126,7 @@
     {
       "name": "ordinal",
       "file": "src/humanize_verify.py",
-      "line": 89,
+      "line": 157,
       "params": [
         {
           "name": "locale",
@@ -157,7 +157,7 @@
     {
       "name": "intcomma",
       "file": "src/humanize_verify.py",
-      "line": 93,
+      "line": 161,
       "params": [
         {
           "name": "locale",
@@ -188,7 +188,7 @@
     {
       "name": "intword",
       "file": "src/humanize_verify.py",
-      "line": 97,
+      "line": 165,
       "params": [
         {
           "name": "locale",
@@ -219,7 +219,7 @@
     {
       "name": "apnumber",
       "file": "src/humanize_verify.py",
-      "line": 101,
+      "line": 169,
       "params": [
         {
           "name": "locale",
@@ -243,7 +243,7 @@
     {
       "name": "fractional",
       "file": "src/humanize_verify.py",
-      "line": 105,
+      "line": 173,
       "params": [
         {
           "name": "value",
@@ -261,7 +261,7 @@
     {
       "name": "scientific",
       "file": "src/humanize_verify.py",
-      "line": 108,
+      "line": 176,
       "params": [
         {
           "name": "value",
@@ -286,7 +286,7 @@
     {
       "name": "clamp",
       "file": "src/humanize_verify.py",
-      "line": 111,
+      "line": 179,
       "params": [
         {
           "name": "value",
@@ -339,7 +339,7 @@
     {
       "name": "metric",
       "file": "src/humanize_verify.py",
-      "line": 121,
+      "line": 189,
       "params": [
         {
           "name": "value",
@@ -371,7 +371,7 @@
     {
       "name": "naturaldelta",
       "file": "src/humanize_verify.py",
-      "line": 124,
+      "line": 192,
       "params": [
         {
           "name": "locale",
@@ -409,7 +409,7 @@
     {
       "name": "naturaltime",
       "file": "src/humanize_verify.py",
-      "line": 128,
+      "line": 196,
       "params": [
         {
           "name": "locale",
@@ -456,6 +456,13 @@
           "optional": true,
           "rest": false,
           "default": "None"
+        },
+        {
+          "name": "local_offset",
+          "ts_type": "unknown",
+          "optional": true,
+          "rest": false,
+          "default": "None"
         }
       ],
       "returns": "unknown",
@@ -467,7 +474,7 @@
     {
       "name": "naturalday",
       "file": "src/humanize_verify.py",
-      "line": 138,
+      "line": 215,
       "params": [
         {
           "name": "locale",
@@ -493,6 +500,13 @@
           "optional": true,
           "rest": false,
           "default": "None"
+        },
+        {
+          "name": "local_offset",
+          "ts_type": "unknown",
+          "optional": true,
+          "rest": false,
+          "default": "None"
         }
       ],
       "returns": "unknown",
@@ -504,7 +518,7 @@
     {
       "name": "naturaldate",
       "file": "src/humanize_verify.py",
-      "line": 142,
+      "line": 219,
       "params": [
         {
           "name": "locale",
@@ -523,6 +537,13 @@
           "ts_type": "unknown",
           "optional": false,
           "rest": false
+        },
+        {
+          "name": "local_offset",
+          "ts_type": "unknown",
+          "optional": true,
+          "rest": false,
+          "default": "None"
         }
       ],
       "returns": "unknown",
@@ -534,7 +555,7 @@
     {
       "name": "precisedelta",
       "file": "src/humanize_verify.py",
-      "line": 146,
+      "line": 223,
       "params": [
         {
           "name": "locale",

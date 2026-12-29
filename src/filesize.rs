@@ -35,7 +35,8 @@ impl Locale {
     /// `naturalsize`: a number of bytes as a file size (`3.0 MB`, `2.9 KiB`, `2.9K`).
     ///
     /// Fails when `format` is not a printf format Python can apply to one float (or its output
-    /// does not read back as one), and for a NaN (Python cannot pick a suffix for it).
+    /// does not read back as one), for a NaN (Python cannot pick a suffix for it), and for an
+    /// integer or fraction too large for a float (Python's `OverflowError`).
     ///
     /// ```
     /// use python_humanize_rs::{Locale, NaturalSizeOptions};
@@ -55,7 +56,7 @@ impl Locale {
         } else {
             (DECIMAL, 1000.0)
         };
-        let bytes = value.into().to_f64();
+        let bytes = value.into().python_float()?;
         let abs = bytes.abs();
         if abs == 1.0 && !gnu {
             return pyfmt::percent(self.gettext("%d Byte"), &[Arg::Int(bytes as i128)]);

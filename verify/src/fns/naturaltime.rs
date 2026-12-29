@@ -1,20 +1,8 @@
+use crate::pynum::{py_number, truthy};
 use crate::*;
-use python_humanize_rs::{DateTime, NaturalTimeOptions, TimeDelta, TimeValue, Unit};
-
-/// Python's truth value of an argument.
-pub(super) fn truthy(v: &Py) -> bool {
-    match v {
-        Py::None => false,
-        Py::Bool(b) => *b,
-        Py::Int(s) => !s.trim_start_matches('-').trim_start_matches('0').is_empty(),
-        Py::Float(x) => *x != 0.0,
-        Py::Str(s) => !s.is_empty(),
-        Py::List(items) | Py::Tuple(items) | Py::Set(items) => !items.is_empty(),
-        Py::Dict(pairs) => !pairs.is_empty(),
-        Py::TimeDelta(d, s, us) => (*d, *s, *us) != (0, 0, 0),
-        _ => true,
-    }
-}
+use python_humanize_rs::{
+    ClampOptions, DateTime, Error, NaturalTimeOptions, TimeDelta, TimeValue, Unit,
+};
 
 /// A recorded `datetime` argument.
 pub(super) fn datetime_arg(iso: &str) -> Result<DateTime, String> {
@@ -51,6 +39,32 @@ pub(super) fn unit_arg(v: &Py) -> Result<Unit, String> {
     }
 }
 
+pub(super) fn unit_err(e: Error, unit: &Option<Py>) -> String {
+    match (&e, unit) {
+        (Error::UnsupportedMinimumUnit(_), Some(unit)) => raise(
+            "ValueError",
+            format!("Minimum unit '{}' not supported", py_str(unit)),
+        ),
+        _ => lib_err(e),
+    }
+}
+
+pub(super) fn offset_arg(v: &Option<Value>) -> Result<i32, String> {
+    let seconds = match opt(v) {
+        None => Some(0),
+        Some(Py::Int(s)) => s.parse().ok(),
+        Some(_) => None,
+    };
+    seconds
+        .filter(|s: &i32| s.unsigned_abs() < 86_400)
+        .ok_or_else(|| {
+            raise(
+                "TypeError",
+                "local_offset must be a whole number of seconds, less than a day",
+            )
+        })
+}
+
 /// An `int` argument as a float, the nearest finite one for an int too large for `f64`.
 pub(super) fn int_as_f64(digits: &str) -> f64 {
     let x: f64 = digits.parse().unwrap_or(0.0);
@@ -68,17 +82,32 @@ fn rounded_seconds(value: &Py) -> Result<Option<f64>, String> {
         Py::Int(s) => int_as_f64(s),
         Py::Float(x) if x.is_nan() => return Ok(None),
         Py::Float(x) => *x,
-        Py::Decimal(s) => match s.trim_start_matches('-') {
-            "NaN" | "sNaN" => return Ok(None),
-            "Infinity" => return Err(raise("OverflowError", "cannot round an infinity")),
-            _ => s.parse().unwrap_or(0.0),
-        },
-        Py::Fraction(n, d) => int_as_f64(n) / int_as_f64(d),
+        Py::Decimal(s) if s.ends_with("NaN") => return Ok(None),
+        Py::Decimal(s) if s.ends_with("Infinity") => {
+            return Err(raise("OverflowError", "cannot convert Infinity to integer"));
+        }
+        Py::Decimal(_) | Py::Fraction(..) => exactly_rounded(value),
         _ => return Ok(None),
     }))
 }
 
+fn exactly_rounded(value: &Py) -> f64 {
+    let Some(n) = py_number(value) else {
+        return 0.0;
+    };
+    let x = n.to_f64();
+    if x.is_infinite() {
+        return f64::MAX.copysign(x);
+    }
+    let whole = ClampOptions {
+        format: "{:.0f}".into(),
+        ..Default::default()
+    };
+    python_humanize_rs::clamp(n, &whole).map_or(x, |text| int_as_f64(&text))
+}
+
 /// `naturaltime`.
+#[allow(clippy::too_many_arguments)]
 pub fn naturaltime(
     locale: Value,
     now: Value,
@@ -87,9 +116,11 @@ pub fn naturaltime(
     months: Option<Value>,
     minimum_unit: Option<Value>,
     when: Option<Value>,
+    local_offset: Option<Value>,
 ) -> Result<Value, String> {
     let locale = locale_arg(&locale)?;
     let now = now_arg(&now)?;
+    let local_offset = offset_arg(&local_offset)?;
     let value = Py::from_json(&value);
     let time_value = match &value {
         Py::DateTime(iso) => TimeValue::DateTime(datetime_arg(iso)?),
@@ -101,6 +132,7 @@ pub fn naturaltime(
     };
     let when = match opt(&when) {
         Some(Py::DateTime(iso)) => datetime_arg(&iso)?,
+        Some(Py::Date(iso)) if !matches!(time_value, TimeValue::DateTime(_)) => datetime_arg(&iso)?,
         Some(w) if truthy(&w) => {
             let operand = match time_value {
                 TimeValue::DateTime(_) => "datetime",
@@ -121,10 +153,12 @@ pub fn naturaltime(
         future: opt(&future).is_some_and(|f| truthy(&f)),
         months: opt(&months).is_none_or(|m| truthy(&m)),
         when: Some(when),
+        local_offset,
         ..Default::default()
     };
-    let minimum_unit = match opt(&minimum_unit).map(|u| unit_arg(&u)).transpose() {
-        Ok(unit) => unit.unwrap_or(Unit::Seconds),
+    let unit = opt(&minimum_unit);
+    let minimum_unit = match unit.as_ref().map_or(Ok(Unit::Seconds), unit_arg) {
+        Ok(unit) => unit,
         Err(e) => {
             // humanize reads `minimum_unit` only once the value has a date.
             locale.naturaltime(time_value, &defaults).map_err(lib_err)?;
@@ -138,5 +172,5 @@ pub fn naturaltime(
     locale
         .naturaltime(time_value, &options)
         .map(string)
-        .map_err(lib_err)
+        .map_err(|e| unit_err(e, &unit))
 }

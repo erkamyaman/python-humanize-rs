@@ -74,10 +74,14 @@ pub const PARAMS: &[(&str, &[&str])] = &[
             "months",
             "minimum_unit",
             "when",
+            "local_offset",
         ],
     ),
-    ("naturalday", &["locale", "now", "value", "format"]),
-    ("naturaldate", &["locale", "now", "value"]),
+    (
+        "naturalday",
+        &["locale", "now", "value", "format", "local_offset"],
+    ),
+    ("naturaldate", &["locale", "now", "value", "local_offset"]),
     (
         "precisedelta",
         &[
@@ -143,9 +147,16 @@ pub fn call(
             opt(args, 4),
             opt(args, 5),
             opt(args, 6),
+            opt(args, 7),
         ),
-        "naturalday" => fns::naturalday(req(args, 0), req(args, 1), req(args, 2), opt(args, 3)),
-        "naturaldate" => fns::naturaldate(req(args, 0), req(args, 1), req(args, 2)),
+        "naturalday" => fns::naturalday(
+            req(args, 0),
+            req(args, 1),
+            req(args, 2),
+            opt(args, 3),
+            opt(args, 4),
+        ),
+        "naturaldate" => fns::naturaldate(req(args, 0), req(args, 1), req(args, 2), opt(args, 3)),
         "precisedelta" => fns::precisedelta(
             req(args, 0),
             req(args, 1),

@@ -1,6 +1,7 @@
 use crate::pynum::{caught, py_float, py_int, py_number};
 use crate::*;
-use python_humanize_rs::Number;
+use python_humanize_rs::text::decimal_digit;
+use python_humanize_rs::{ClampOptions, Number};
 
 /// What `intcomma` formats: the value after humanize's checks, or the text it returns.
 fn read_value(value: &Py, ts: &str, ds: &str) -> Result<Result<Number, String>, String> {
@@ -43,44 +44,29 @@ pub fn intcomma(locale: Value, value: Value, ndigits: Option<Value>) -> Result<V
         Err(text) => return Ok(string(text)),
     };
     let ndigits = match opt(&ndigits) {
-        None => None,
-        Some(_) if n.trunc().is_none() => None,
-        Some(d) => {
-            let text = py_str(&d);
-            let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
-            if digits.is_empty() {
-                return Err(raise("ValueError", "Format specifier missing precision"));
-            }
-            if digits.len() < text.len() {
-                let type_name = match &value {
-                    Py::Str(_) => number_type(&n).into(),
-                    other => other.type_name(),
-                };
-                return Err(raise(
-                    "ValueError",
-                    format!(
-                        "Invalid format specifier ',.{text}f' for object of type '{type_name}'"
-                    ),
-                ));
-            }
-            if number_type(&n) == "int" && n.to_f64().is_infinite() {
-                return Err(raise("OverflowError", "int too large to convert to float"));
-            }
-            Some(
-                digits
-                    .parse()
-                    .map_err(|_| raise("ValueError", "Too many decimal digits in format string"))?,
-            )
-        }
+        Some(d) if n.trunc().is_some() => Some(places(&n, &value, &py_str(&d))?),
+        _ => None,
     };
     Ok(string(locale.intcomma(n, ndigits)))
 }
 
-/// `int` or `float`, for the numbers `intcomma` reads from text.
-fn number_type(n: &Number) -> &'static str {
-    let int = n
-        .to_string()
-        .bytes()
-        .all(|b| b.is_ascii_digit() || b == b'-');
-    if int { "int" } else { "float" }
+fn places(n: &Number, value: &Py, ndigits: &str) -> Result<usize, String> {
+    let options = ClampOptions {
+        format: format!("{{:,.{}f}}", ndigits.replace(['{', '}'], "(")),
+        ..Default::default()
+    };
+    let too_large = n.to_f64().is_infinite();
+    let shown = if too_large { 1.into() } else { n.clone() };
+    python_humanize_rs::clamp(shown, &options).map_err(|e| {
+        let e = lib_err(e);
+        match value {
+            Py::Bool(_) => e.replace("of type 'int'", "of type 'bool'"),
+            _ => e,
+        }
+    })?;
+    if too_large {
+        return Err(raise("OverflowError", "int too large to convert to float"));
+    }
+    let digits = ndigits.chars().filter_map(decimal_digit);
+    Ok(digits.fold(0, |n, digit| n * 10 + digit as usize))
 }

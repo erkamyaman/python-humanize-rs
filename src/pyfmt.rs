@@ -1,8 +1,13 @@
 //! Python's string formatting with CPython's output and error messages: printf-style
 //! `format % args`, `format(value, spec)` and `str.format`.
 
-use crate::Error;
-use crate::number::{BigInt, Number, Repr, decimal_str};
+use crate::number::{BigInt, Number, Repr};
+use crate::text::{self, decimal_digit, escape, str_repr};
+use crate::{Error, exact};
+
+pub(crate) const MAX_WIDTH: usize = 10_000_000;
+
+const FLOAT_DIGITS: usize = 1100;
 
 /// One argument of a `%` format.
 #[derive(Debug, Clone, Copy)]
@@ -30,7 +35,7 @@ fn fail(exception: &'static str, message: impl Into<String>) -> Error {
     }
 }
 
-fn value_error(message: impl Into<String>) -> Error {
+pub(crate) fn value_error(message: impl Into<String>) -> Error {
     fail("ValueError", message)
 }
 
@@ -38,59 +43,18 @@ fn type_error(message: impl Into<String>) -> Error {
     fail("TypeError", message)
 }
 
-fn int_too_large() -> Error {
-    fail("OverflowError", "int too large to convert to float")
+fn too_many_digits() -> Error {
+    value_error("Too many decimal digits in format string")
 }
 
-fn is_py_space(c: char) -> bool {
-    matches!(c, '\t'..='\r' | '\x1c'..='\x20' | '\u{85}' | '\u{a0}' | '\u{1680}')
-        || matches!(
-            c,
-            '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}'
-        )
-        || matches!(c, '\u{205f}' | '\u{3000}')
-}
-
-fn is_printable(c: char) -> bool {
-    !(c.is_control()
-        || (is_py_space(c) && c != ' ')
-        || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{206f}')
-        || matches!(c, '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e000}'..='\u{f8ff}'))
-}
-
-fn escape(c: char) -> String {
-    match c as u32 {
-        n if n < 0x100 => format!("\\x{n:02x}"),
-        n if n < 0x10000 => format!("\\u{n:04x}"),
-        n => format!("\\U{n:08x}"),
-    }
-}
-
-/// Python's `repr(str)`.
-pub(crate) fn str_repr(s: &str) -> String {
-    let quote = if s.contains('\'') && !s.contains('"') {
-        '"'
+pub(crate) fn check_precision(precision: usize) -> Result<(), Error> {
+    if precision > isize::MAX as usize {
+        Err(too_many_digits())
+    } else if precision > MAX_WIDTH {
+        Err(value_error("precision too big"))
     } else {
-        '\''
-    };
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push(quote);
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c == quote => {
-                out.push('\\');
-                out.push(c);
-            }
-            c if !is_printable(c) => out.push_str(&escape(c)),
-            c => out.push(c),
-        }
+        Ok(())
     }
-    out.push(quote);
-    out
 }
 
 /// Python's `ascii()` of a `repr()`: non-ASCII characters escaped.
@@ -125,41 +89,21 @@ pub(crate) fn float_repr(x: f64) -> String {
     }
 }
 
-/// Python's `float(text)` for text without non-ASCII digits.
+/// Python's `float(text)`.
 pub(crate) fn parse_float(text: &str) -> Result<f64, Error> {
-    let error = || {
+    text::parse_float(text).ok_or_else(|| {
         value_error(format!(
             "could not convert string to float: {}",
             str_repr(text)
         ))
-    };
-    let s = text.trim_matches(is_py_space);
-    let mut clean = String::with_capacity(s.len());
-    let mut prev = '\0';
-    for c in s.chars() {
-        if c == '_' {
-            if !prev.is_ascii_digit() {
-                return Err(error());
-            }
-        } else {
-            if prev == '_' && !c.is_ascii_digit() {
-                return Err(error());
-            }
-            clean.push(c);
-        }
-        prev = c;
-    }
-    if prev == '_' || !clean.is_ascii() {
-        return Err(error());
-    }
-    clean.parse().map_err(|_| error())
+    })
 }
 
 /// The significant digits of `a >= 0` (at most `count`, else the shortest that read back) and
 /// the position of the decimal point, trailing zeros removed.
 fn sig_digits(a: f64, count: Option<usize>) -> (String, i64) {
     let sci = match count {
-        Some(n) => format!("{:.*e}", n.saturating_sub(1), a),
+        Some(n) => format!("{:.*e}", n.saturating_sub(1).min(FLOAT_DIGITS), a),
         None => {
             let shortest = format!("{a:e}");
             let n = shortest
@@ -259,7 +203,8 @@ pub(crate) fn float_body(x: f64, code: char, precision: usize, alt: bool, dot0: 
     }
     match code {
         'f' => {
-            let mut s = format!("{a:.precision$}");
+            let mut s = format!("{:.*}", precision.min(FLOAT_DIGITS), a);
+            s.push_str(&"0".repeat(precision.saturating_sub(FLOAT_DIGITS)));
             if alt && precision == 0 {
                 s.push('.');
             }
@@ -294,13 +239,7 @@ fn arg_float(a: &Arg<'_>) -> Result<f64, Error> {
     match a {
         Arg::Int(i) => Ok(*i as f64),
         Arg::Float(x) => Ok(*x),
-        Arg::Num(n) => {
-            let x = n.to_f64();
-            if x.is_infinite() && matches!(n.0, Repr::Int(_)) {
-                return Err(int_too_large());
-            }
-            Ok(x)
-        }
+        Arg::Num(n) => n.python_float(),
         Arg::Str(_) => Err(type_error("must be real number, not str")),
     }
 }
@@ -476,7 +415,12 @@ pub(crate) fn percent(format: &str, args: &[Arg<'_>]) -> Result<String, Error> {
             if w < 0 {
                 f.ljust = true;
             }
-            width = Some(w.unsigned_abs() as usize);
+            width = Some(
+                usize::try_from(w.unsigned_abs())
+                    .ok()
+                    .filter(|&w| w <= MAX_WIDTH)
+                    .ok_or_else(|| value_error("width too big"))?,
+            );
             ch = read(&mut pos);
         } else if let Some(d) = ch.and_then(|c| c.to_digit(10)) {
             let mut w = d as usize;
@@ -485,10 +429,10 @@ pub(crate) fn percent(format: &str, args: &[Arg<'_>]) -> Result<String, Error> {
                 let Some(d) = ch.and_then(|c| c.to_digit(10)) else {
                     break;
                 };
-                w = w
-                    .checked_mul(10)
-                    .and_then(|w| w.checked_add(d as usize))
-                    .ok_or_else(|| value_error("width too big"))?;
+                w = w.saturating_mul(10).saturating_add(d as usize);
+                if w > MAX_WIDTH {
+                    return Err(value_error("width too big"));
+                }
             }
             width = Some(w);
         }
@@ -500,7 +444,12 @@ pub(crate) fn percent(format: &str, args: &[Arg<'_>]) -> Result<String, Error> {
                 let Arg::Int(p) = next_arg(&mut argi)? else {
                     return Err(type_error("* wants int"));
                 };
-                prec = Some(p.max(0) as usize);
+                prec = Some(
+                    usize::try_from(p.max(0))
+                        .ok()
+                        .filter(|&p| p <= MAX_WIDTH)
+                        .ok_or_else(|| value_error("precision too big"))?,
+                );
                 ch = read(&mut pos);
             } else if let Some(d) = ch.and_then(|c| c.to_digit(10)) {
                 let mut p = d as usize;
@@ -509,8 +458,8 @@ pub(crate) fn percent(format: &str, args: &[Arg<'_>]) -> Result<String, Error> {
                     let Some(d) = ch.and_then(|c| c.to_digit(10)) else {
                         break;
                     };
-                    p = p * 10 + d as usize;
-                    if p > i32::MAX as usize {
+                    p = p.saturating_mul(10).saturating_add(d as usize);
+                    if p > MAX_WIDTH {
                         return Err(value_error("precision too big"));
                     }
                 }
@@ -675,7 +624,7 @@ fn parse_spec(
     let integer = |pos: &mut usize| -> Result<Option<usize>, Error> {
         let mut v: Option<usize> = None;
         while *pos < end {
-            let Some(d) = c[*pos].to_digit(10) else {
+            let Some(d) = decimal_digit(c[*pos]) else {
                 break;
             };
             v = Some(
@@ -683,13 +632,16 @@ fn parse_spec(
                     .checked_mul(10)
                     .and_then(|v| v.checked_add(d as usize))
                     .filter(|&v| v <= isize::MAX as usize)
-                    .ok_or_else(|| value_error("Too many decimal digits in format string"))?,
+                    .ok_or_else(too_many_digits)?,
             );
             *pos += 1;
         }
         Ok(v)
     };
     if let Some(w) = integer(&mut pos)? {
+        if w > MAX_WIDTH {
+            return Err(too_many_digits());
+        }
         s.width = w as i64;
     }
     let both = || value_error("Cannot specify both ',' and '_'.");
@@ -724,7 +676,7 @@ fn parse_spec(
     }
     if let Some(sep) = s.grouping {
         match s.ty {
-            None | Some('d' | 'e' | 'f' | 'g' | 'E' | 'G' | '%' | 'F') => {}
+            None | Some('d' | 'e' | 'f' | 'g' | 'E' | 'G' | '%' | 'F' | '\0') => {}
             Some('b' | 'o' | 'x' | 'X') if sep == '_' => s.group = 4,
             Some(t) => {
                 return Err(value_error(if t > ' ' && (t as u32) < 128 {
@@ -739,7 +691,12 @@ fn parse_spec(
 }
 
 /// CPython's `_PyUnicode_InsertThousandsGrouping`, zero-padding to `min_width`.
-fn group_digits(digits: &str, mut min_width: i64, sep: Option<char>, group: usize) -> String {
+pub(crate) fn group_digits(
+    digits: &str,
+    mut min_width: i64,
+    sep: Option<char>,
+    group: usize,
+) -> String {
     let mut remaining = digits.len() as i64;
     let Some(sep) = sep else {
         let l = remaining.max(min_width).max(1);
@@ -884,10 +841,11 @@ fn format_int(i: &BigInt, s: &Spec) -> Result<String, Error> {
 }
 
 fn format_float(x: f64, s: &Spec) -> Result<String, Error> {
+    check_precision(s.precision.unwrap_or(0))?;
     let mut dot0 = false;
     let mut default_precision = 6;
     let mut code = match s.ty {
-        None => {
+        None | Some('\0') => {
             dot0 = true;
             default_precision = 0;
             'r'
@@ -927,124 +885,6 @@ fn format_float(x: f64, s: &Spec) -> Result<String, Error> {
     Ok(fill_number(neg, "", &body, s))
 }
 
-/// `digits` (a nonnegative integer) with the decimal point `dotplace` digits from the left.
-fn place_point(digits: &str, dotplace: i64) -> String {
-    let len = digits.len() as i64;
-    if dotplace <= 0 {
-        format!("0.{}{digits}", "0".repeat((-dotplace) as usize))
-    } else if dotplace >= len {
-        format!("{digits}{}", "0".repeat((dotplace - len) as usize))
-    } else {
-        let (a, b) = digits.split_at(dotplace as usize);
-        format!("{a}.{b}")
-    }
-}
-
-/// `num / den` (`num >= 0`, `den > 0`) rounded half-even to `precision` decimals.
-fn round_fixed(num: &BigInt, den: &BigInt, precision: usize) -> String {
-    let scaled = num.mul(&BigInt::pow10(precision as u32));
-    let (mut q, r) = scaled.divmod_floor(den);
-    let twice = r.add(&r);
-    let odd = q.rem_floor(2) == 1;
-    if twice > *den || (twice == *den && odd) {
-        q = q.add(&BigInt::one());
-    }
-    let digits = q.to_string();
-    let digits = format!(
-        "{}{digits}",
-        "0".repeat((precision + 1).saturating_sub(digits.len()))
-    );
-    place_point(&digits, (digits.len() - precision) as i64)
-}
-
-fn format_decimal(
-    value: &Number,
-    neg: bool,
-    coeff: &BigInt,
-    exp: i32,
-    s: &Spec,
-) -> Result<String, Error> {
-    let body = match (s.ty, s.precision) {
-        (None, None) => decimal_str(false, coeff, exp),
-        (Some(ty @ ('f' | 'F' | '%')), precision) => {
-            let exp = if ty == '%' { exp + 2 } else { exp };
-            let exp = if coeff.is_zero() && exp > 0 { 0 } else { exp };
-            let mut body = match precision {
-                Some(p) => {
-                    let (num, den) = if exp >= 0 {
-                        (coeff.mul(&BigInt::pow10(exp as u32)), BigInt::one())
-                    } else {
-                        (coeff.clone(), BigInt::pow10(exp.unsigned_abs()))
-                    };
-                    round_fixed(&num, &den, p)
-                }
-                None => {
-                    let digits = coeff.to_string();
-                    place_point(&digits, i64::from(exp) + digits.len() as i64)
-                }
-            };
-            if s.alt && !body.contains('.') {
-                body.push('.');
-            }
-            if ty == '%' {
-                body.push('%');
-            }
-            body
-        }
-        _ => return format_float(value.to_f64(), s),
-    };
-    let zero = body.bytes().all(|b| matches!(b, b'0' | b'.' | b'%'));
-    Ok(fill_number(neg && !(s.no_neg_0 && zero), "", &body, s))
-}
-
-fn format_fraction(
-    value: &Number,
-    num: &BigInt,
-    den: &BigInt,
-    s: &Spec,
-    spec: &str,
-) -> Result<String, Error> {
-    match s.ty {
-        None if s.precision.is_none() => {
-            let group = |i: &BigInt| {
-                let digits = i.abs().to_string();
-                group_digits(&digits, 0, s.grouping, 3)
-            };
-            let body = if *den != BigInt::one() || s.alt {
-                format!("{}/{}", group(num), group(den))
-            } else {
-                group(num)
-            };
-            let sign = match s.sign {
-                _ if num.is_negative() => "-",
-                Some('+') => "+",
-                Some(' ') => " ",
-                _ => "",
-            };
-            Ok(pad_plain(&body, s, sign))
-        }
-        Some(ty @ ('f' | 'F' | '%')) => {
-            let n = if ty == '%' {
-                num.abs().mul(&BigInt::from_i128(100))
-            } else {
-                num.abs()
-            };
-            let mut body = round_fixed(&n, den, s.precision.unwrap_or(6));
-            if s.alt && !body.contains('.') {
-                body.push('.');
-            }
-            if ty == '%' {
-                body.push('%');
-            }
-            Ok(fill_number(num.is_negative(), "", &body, s))
-        }
-        None => Err(value_error(format!(
-            "Invalid format specifier '{spec}' for object of type 'Fraction'"
-        ))),
-        _ => format_float(value.to_f64(), s),
-    }
-}
-
 /// Python's `format(value, spec)` for a number.
 pub(crate) fn format_value(value: &Number, spec: &str) -> Result<String, Error> {
     if spec.is_empty() {
@@ -1055,31 +895,21 @@ pub(crate) fn format_value(value: &Number, spec: &str) -> Result<String, Error> 
             let s = parse_spec(spec, "int", Some('d'), '>')?;
             match s.ty.unwrap_or('d') {
                 'b' | 'c' | 'd' | 'o' | 'x' | 'X' | 'n' => format_int(i, &s),
-                'e' | 'E' | 'f' | 'F' | 'g' | 'G' | '%' => {
-                    let x = i.to_f64();
-                    if x.is_infinite() {
-                        return Err(int_too_large());
-                    }
-                    format_float(x, &s)
-                }
+                'e' | 'E' | 'f' | 'F' | 'g' | 'G' | '%' => format_float(value.python_float()?, &s),
                 c => Err(unknown_code(c, "int")),
             }
         }
         Repr::Float(x) => {
             let s = parse_spec(spec, "float", None, '>')?;
             match s.ty {
-                None | Some('e' | 'E' | 'f' | 'F' | 'g' | 'G' | 'n' | '%') => format_float(*x, &s),
+                None | Some('e' | 'E' | 'f' | 'F' | 'g' | 'G' | 'n' | '%' | '\0') => {
+                    format_float(*x, &s)
+                }
                 Some(c) => Err(unknown_code(c, "float")),
             }
         }
-        Repr::Decimal { neg, coeff, exp } => {
-            let s = parse_spec(spec, "Decimal", None, '>')?;
-            format_decimal(value, *neg, coeff, *exp, &s)
-        }
-        Repr::Fraction { num, den } => {
-            let s = parse_spec(spec, "Fraction", None, '>')?;
-            format_fraction(value, num, den, &s, spec)
-        }
+        Repr::Decimal { neg, coeff, exp } => exact::format_decimal(*neg, coeff, *exp, spec),
+        Repr::Fraction { num, den } => exact::format_fraction(num, den, spec),
     }
 }
 
@@ -1230,26 +1060,33 @@ fn parse_field(c: &[char], pos: &mut usize) -> Result<ParsedField, Error> {
 
 fn field_type(f: &Field) -> &'static str {
     match f {
+        Field::Num(Number(Repr::Decimal { .. })) => "decimal.Decimal",
         Field::Num(n) => n.type_name(),
         Field::Str(_) => "str",
     }
+}
+
+fn field_index(text: &str) -> Result<Option<usize>, Error> {
+    let mut index = (!text.is_empty()).then_some(0usize);
+    for c in text.chars() {
+        let (Some(i), Some(d)) = (index, decimal_digit(c)) else {
+            return Ok(None);
+        };
+        index = Some(
+            i.checked_mul(10)
+                .and_then(|i| i.checked_add(d as usize))
+                .filter(|&i| i <= isize::MAX as usize)
+                .ok_or_else(too_many_digits)?,
+        );
+    }
+    Ok(index)
 }
 
 /// CPython's `get_field_object`.
 fn get_field(name: &str, args: &[FmtArg<'_>], auto: &mut AutoNumber) -> Result<Field, Error> {
     let split = name.find(['.', '[']).unwrap_or(name.len());
     let (first, rest) = name.split_at(split);
-    let index = if !first.is_empty() && first.chars().all(|c| c.is_ascii_digit()) {
-        Some(
-            first
-                .parse::<usize>()
-                .ok()
-                .filter(|&i| i <= isize::MAX as usize)
-                .ok_or_else(|| value_error("Too many decimal digits in format string"))?,
-        )
-    } else {
-        None
-    };
+    let index = field_index(first)?;
     let empty = first.is_empty();
     let index = if empty || index.is_some() {
         if auto.state == AutoState::Init {
@@ -1303,7 +1140,7 @@ fn get_field(name: &str, args: &[FmtArg<'_>], auto: &mut AutoNumber) -> Result<F
                 return Err(value_error("Empty attribute in format string"));
             }
             field = attribute(&field, &attr)?;
-        } else {
+        } else if rest[i] == '[' {
             i = start;
             while i < rest.len() && rest[i] != ']' {
                 i += 1;
@@ -1316,12 +1153,11 @@ fn get_field(name: &str, args: &[FmtArg<'_>], auto: &mut AutoNumber) -> Result<F
                 return Err(value_error("Empty attribute in format string"));
             }
             i += 1;
-            if i < rest.len() && rest[i] != '.' && rest[i] != '[' {
-                return Err(value_error(
-                    "Only '.' or '[' may follow ']' in format field specifier",
-                ));
-            }
             field = item(&field, &key)?;
+        } else {
+            return Err(value_error(
+                "Only '.' or '[' may follow ']' in format field specifier",
+            ));
         }
     }
     Ok(field)
@@ -1350,28 +1186,20 @@ fn attribute(field: &Field, attr: &str) -> Result<Field, Error> {
     found.map(Field::Num).ok_or_else(|| {
         fail(
             "AttributeError",
-            format!(
-                "'{}' object has no attribute {}",
-                field_type(field),
-                str_repr(attr)
-            ),
+            format!("'{}' object has no attribute '{attr}'", field_type(field)),
         )
     })
 }
 
 /// `field[key]`, with the key an `int` when it is all digits.
 fn item(field: &Field, key: &str) -> Result<Field, Error> {
-    let index = key
-        .chars()
-        .all(|c| c.is_ascii_digit())
-        .then(|| key.parse::<usize>().ok());
-    match (field, index) {
-        (Field::Str(s), Some(Some(i))) => s
+    match (field, field_index(key)?) {
+        (Field::Str(s), Some(i)) => s
             .chars()
             .nth(i)
             .map(|c| Field::Str(c.to_string()))
             .ok_or_else(|| fail("IndexError", "string index out of range")),
-        (Field::Str(_), _) => Err(type_error("string indices must be integers, not 'str'")),
+        (Field::Str(_), None) => Err(type_error("string indices must be integers, not 'str'")),
         (f, _) => Err(type_error(format!(
             "'{}' object is not subscriptable",
             field_type(f)

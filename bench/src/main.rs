@@ -180,6 +180,7 @@ fn naturaltime(r: &Row) -> String {
         months: r.months,
         minimum_unit: r.minimum_unit,
         when: r.when,
+        ..Default::default()
     };
     h::naturaltime(r.input.time(), &options).unwrap()
 }

@@ -1,4 +1,4 @@
-use super::naturaltime::{datetime_arg, now_arg};
+use super::naturaltime::{datetime_arg, now_arg, offset_arg};
 use crate::*;
 use python_humanize_rs::{Date, Day, NaturalDayOptions};
 
@@ -51,29 +51,37 @@ pub fn naturalday(
     now: Value,
     value: Value,
     format: Option<Value>,
+    local_offset: Option<Value>,
 ) -> Result<Value, String> {
     let locale = locale_arg(&locale)?;
     let now = now_arg(&now)?;
+    let local_offset = offset_arg(&local_offset)?;
     let value = Py::from_json(&value);
     let Some(day) = day_arg(&value)? else {
         return Ok(string(py_str(&value)));
     };
-    let format = match opt(&format) {
-        Some(Py::Str(s)) => s,
-        Some(other) => {
-            return Err(raise(
-                "TypeError",
-                format!(
-                    "strftime() argument 1 must be str, not {}",
-                    other.type_name()
-                ),
-            ));
-        }
-        None => NaturalDayOptions::default().format,
-    };
-    let options = NaturalDayOptions {
-        format,
+    let mut options = NaturalDayOptions {
         now: Some(now),
+        local_offset,
+        ..Default::default()
     };
+    match opt(&format) {
+        Some(Py::Str(format)) => options.format = format,
+        Some(other) => {
+            options.format.clear();
+            let word = locale.naturalday(day, &options);
+            if word.is_empty() {
+                return Err(raise(
+                    "TypeError",
+                    format!(
+                        "strftime() argument 1 must be str, not {}",
+                        other.type_name()
+                    ),
+                ));
+            }
+            return Ok(string(word));
+        }
+        None => {}
+    }
     Ok(string(locale.naturalday(day, &options)))
 }

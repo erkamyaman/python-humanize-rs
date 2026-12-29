@@ -12,7 +12,7 @@ pub fn metric(
     let Some(n) = py_number(&value) else {
         return Err(raise(
             "TypeError",
-            format!("must be real number, not {}", value.type_name()),
+            format!("must be real number, not {}", value.tp_name()),
         ));
     };
     check_float_range(&n, &value)?;
@@ -28,23 +28,7 @@ pub fn metric(
     };
     let mut options = MetricOptions::default();
     if let Some(p) = opt(&precision) {
-        if !matches!(
-            p,
-            Py::Int(_) | Py::Bool(_) | Py::Float(_) | Py::Decimal(_) | Py::Fraction(..)
-        ) {
-            return Err(raise(
-                "TypeError",
-                format!(
-                    "unsupported operand type(s) for -: '{}' and 'int'",
-                    p.tp_name()
-                ),
-            ));
-        }
-        let p = py_int(&p)?;
-        if p < Number::from(0) {
-            return Err(raise("ValueError", "Format specifier missing precision"));
-        }
-        options.precision = p.to_string().parse().unwrap_or(usize::MAX);
+        options.precision = figures(p, scientific)?;
     }
     let mut suffix = String::new();
     let mut not_str = None;
@@ -66,4 +50,26 @@ pub fn metric(
         ));
     }
     Ok(string(out + &suffix))
+}
+
+fn figures(precision: Py, scientific: bool) -> Result<usize, String> {
+    let precision = match precision {
+        Py::Float(p) if !scientific => Py::Float(p.max(0.0)),
+        Py::Float(p) if p > 0.0 => Py::Float(p.max(1.0)),
+        Py::Int(_) | Py::Bool(_) | Py::Float(_) | Py::Decimal(_) | Py::Fraction(..) => precision,
+        _ => {
+            return Err(raise(
+                "TypeError",
+                format!(
+                    "unsupported operand type(s) for -: '{}' and 'int'",
+                    precision.tp_name()
+                ),
+            ));
+        }
+    };
+    let figures = py_int(&precision)?;
+    if figures < Number::from(0) {
+        return Ok(0);
+    }
+    Ok(figures.to_string().parse().unwrap_or(usize::MAX))
 }

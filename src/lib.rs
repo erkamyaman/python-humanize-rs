@@ -5,12 +5,16 @@
 mod catalogs;
 mod datetime;
 mod error;
+mod exact;
 mod filesize;
 mod i18n;
 mod lists;
 mod locale_alias;
 mod number;
+mod printable;
 mod pyfmt;
+#[doc(hidden)]
+pub mod text;
 mod time;
 
 pub use datetime::{Date, DateTime, TimeDelta};

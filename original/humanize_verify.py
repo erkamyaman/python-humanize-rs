@@ -1,9 +1,10 @@
 """The verification surface for the Rust port: one function per humanize export.
 
 humanize keeps the active locale and reads the clock as global state; here both are arguments.
-`locale` is what `humanize.activate` takes (None for English) and `now` is the local time a call
-sees as the current time. An optional argument left out or given as None takes humanize's
-default; every other argument is passed through unchanged.
+`locale` is what `humanize.activate` takes (None for English), `now` is the local time a call
+sees as the current time, and `local_offset` is how many seconds that clock is ahead of UTC (None
+for UTC). An optional argument left out or given as None takes humanize's default; every other
+argument is passed through unchanged.
 """
 
 from __future__ import annotations
@@ -12,7 +13,9 @@ import contextlib
 import datetime as dt
 import decimal
 import fractions
+import os
 import types
+from time import tzset
 
 from humanize import filesize, i18n, lists, number, time
 
@@ -23,6 +26,7 @@ _MARKERS = {
     "$timedelta": lambda v: dt.timedelta(days=v[0], seconds=v[1], microseconds=v[2]),
     "$decimal": lambda v: decimal.Decimal(v),
     "$fraction": lambda v: fractions.Fraction(int(v[0]), int(v[1])),
+    "$range": lambda v: range(int(v[0]), int(v[1]), int(v[2])),
 }
 
 def _dec(v):
@@ -62,25 +66,55 @@ class _Real(type):
 
 
 @contextlib.contextmanager
-def _clock(now):
+def _time_zone(offset):
+    before = os.environ.get("TZ")
+    sign = "-" if offset >= 0 else "+"
+    minutes, seconds = divmod(abs(offset), 60)
+    os.environ["TZ"] = f"LOCAL{sign}{minutes // 60}:{minutes % 60:02}:{seconds:02}"
+    tzset()
+    try:
+        yield
+    finally:
+        if before is None:
+            del os.environ["TZ"]
+        else:
+            os.environ["TZ"] = before
+        tzset()
+
+
+@contextlib.contextmanager
+def _clock(now, local_offset=None):
     now = _dec(now)
     if not isinstance(now, dt.datetime) or now.tzinfo is not None:
         msg = "now must be a naive datetime"
         raise TypeError(msg)
-    if dt.datetime.now() == now:
+    if local_offset is not None:
+        if type(local_offset) is not int or abs(local_offset) >= 86400:
+            msg = "local_offset must be a whole number of seconds, less than a day"
+            raise TypeError(msg)
+        with _time_zone(local_offset), _fixed_clock(now, local_offset):
+            yield
+    elif dt.datetime.now() == now:
         yield
-        return
+    else:
+        with _fixed_clock(now, 0):
+            yield
+
+
+@contextlib.contextmanager
+def _fixed_clock(now, offset):
     import _datetime
 
     base_datetime, base_date = _datetime.datetime, _datetime.date
     fixed = base_datetime(
         now.year, now.month, now.day, now.hour, now.minute, now.second, now.microsecond
     )
+    zone = _datetime.timezone(_datetime.timedelta(seconds=offset))
 
     def current(cls, tz=None):
         if tz is None:
             return fixed
-        return fixed.replace(tzinfo=_datetime.timezone.utc).astimezone(tz)
+        return fixed.replace(tzinfo=zone).astimezone(tz)
 
     saved = dt.datetime, dt.date
     dt.datetime = _Real("datetime", (base_datetime,), {
@@ -159,8 +193,17 @@ def naturaldelta(locale, value, months=None, minimum_unit=None):
     with _locale(_dec(locale)):
         return time.naturaldelta(_dec(value), _or(months, True), _or(minimum_unit, "seconds"))
 
-def naturaltime(locale, now, value, future=None, months=None, minimum_unit=None, when=None):
-    with _locale(_dec(locale)), _clock(now):
+def naturaltime(
+    locale,
+    now,
+    value,
+    future=None,
+    months=None,
+    minimum_unit=None,
+    when=None,
+    local_offset=None,
+):
+    with _locale(_dec(locale)), _clock(now, local_offset):
         return time.naturaltime(
             _dec(value),
             _or(future, False),
@@ -169,12 +212,12 @@ def naturaltime(locale, now, value, future=None, months=None, minimum_unit=None,
             _dec(when),
         )
 
-def naturalday(locale, now, value, format=None):
-    with _locale(_dec(locale)), _clock(now):
+def naturalday(locale, now, value, format=None, local_offset=None):
+    with _locale(_dec(locale)), _clock(now, local_offset):
         return time.naturalday(_dec(value), _or(format, "%b %d"))
 
-def naturaldate(locale, now, value):
-    with _locale(_dec(locale)), _clock(now):
+def naturaldate(locale, now, value, local_offset=None):
+    with _locale(_dec(locale)), _clock(now, local_offset):
         return time.naturaldate(_dec(value))
 
 def precisedelta(locale, now, value, minimum_unit=None, suppress=None, format=None):

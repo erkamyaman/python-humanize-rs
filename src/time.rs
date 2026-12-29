@@ -4,7 +4,9 @@ use std::fmt;
 use std::str::FromStr;
 
 use crate::datetime::{Date, DateTime, TimeDelta};
-use crate::pyfmt::{Arg, percent};
+use crate::number::check_finite;
+use crate::pyfmt::{Arg, parse_float, percent};
+use crate::text::number_text;
 use crate::{Error, Locale};
 
 /// A unit of time, smallest first, as humanize's `Unit`.
@@ -105,7 +107,8 @@ impl Default for NaturalDeltaOptions {
 /// the future), or a number of seconds (rounded half-even, in the tense `future` gives).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TimeValue {
-    /// A point in time; an aware one is first converted to naive UTC.
+    /// A point in time. Without a UTC offset it is on the local clock
+    /// ([`NaturalTimeOptions::local_offset`]).
     DateTime(DateTime),
     /// How long ago: `now - delta` is the point in time.
     TimeDelta(TimeDelta),
@@ -148,9 +151,12 @@ pub struct NaturalTimeOptions {
     /// The smallest unit to use: seconds, milliseconds or microseconds. Default
     /// [`Unit::Seconds`].
     pub minimum_unit: Unit,
-    /// The time the value is relative to (an aware one is converted to naive UTC). Default
-    /// `None`: the system clock, as UTC.
+    /// The time the value is relative to. Default `None`: the system clock.
     pub when: Option<DateTime>,
+    /// How many seconds the local clock is ahead of UTC (`-18_000` in New York in winter). The
+    /// value and `when` are on that clock when they have no UTC offset of their own. Python
+    /// asks the machine for its time zone; this crate cannot. Default `0`: they are UTC.
+    pub local_offset: i32,
 }
 
 impl Default for NaturalTimeOptions {
@@ -160,12 +166,13 @@ impl Default for NaturalTimeOptions {
             months: true,
             minimum_unit: Unit::Seconds,
             when: None,
+            local_offset: 0,
         }
     }
 }
 
-/// A day for [`naturalday`] and [`naturaldate`]: a date, or a datetime whose own UTC offset (if
-/// any) decides which day is today.
+/// A day for [`naturalday`] and [`naturaldate`]: a date, or a datetime. The datetime's own UTC
+/// offset decides which day is today, or else the local clock's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Day {
     /// A calendar date.
@@ -192,8 +199,12 @@ pub struct NaturalDayOptions {
     /// The `strftime` format for days other than yesterday, today and tomorrow. Default
     /// `"%b %d"`.
     pub format: String,
-    /// The current time (naive is UTC). Default `None`: the system clock.
+    /// The current time. Default `None`: the system clock.
     pub now: Option<DateTime>,
+    /// How many seconds the local clock is ahead of UTC (`-18_000` in New York in winter). It
+    /// decides which day is today, and `now` is on that clock when it has no UTC offset of its
+    /// own. Python asks the machine for its time zone; this crate cannot. Default `0`: UTC.
+    pub local_offset: i32,
 }
 
 impl Default for NaturalDayOptions {
@@ -201,6 +212,7 @@ impl Default for NaturalDayOptions {
         NaturalDayOptions {
             format: "%b %d".into(),
             now: None,
+            local_offset: 0,
         }
     }
 }
@@ -208,8 +220,11 @@ impl Default for NaturalDayOptions {
 /// Options of [`naturaldate`].
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct NaturalDateOptions {
-    /// The current time (naive is UTC). Default `None`: the system clock.
+    /// The current time. Default `None`: the system clock.
     pub now: Option<DateTime>,
+    /// How many seconds the local clock is ahead of UTC, as in
+    /// [`NaturalDayOptions::local_offset`]. Default `0`: UTC.
+    pub local_offset: i32,
 }
 
 /// Options of [`precisedelta`].
@@ -251,6 +266,9 @@ pub fn naturaldelta(value: TimeDelta, options: &NaturalDeltaOptions) -> Result<S
 
 /// [`Locale::naturaltime`] in English.
 ///
+/// A datetime without a UTC offset is UTC, not the time on the machine's clock as in Python,
+/// unless the options say how far the local clock is ahead.
+///
 /// ```
 /// use python_humanize_rs::{naturaltime, DateTime, NaturalTimeOptions};
 /// let now = DateTime::new(2023, 11, 14, 22, 13, 20, 0).unwrap();
@@ -258,6 +276,11 @@ pub fn naturaldelta(value: TimeDelta, options: &NaturalDeltaOptions) -> Result<S
 /// let options = NaturalTimeOptions { when: Some(now), ..Default::default() };
 /// assert_eq!(naturaltime(then, &options).unwrap(), "5 minutes ago");
 /// assert_eq!(naturaltime(-30, &options).unwrap(), "30 seconds ago");
+///
+/// let now = now.with_offset(0).unwrap();
+/// let in_new_york = DateTime::new(2023, 11, 14, 17, 8, 20, 0).unwrap();
+/// let options = NaturalTimeOptions { when: Some(now), local_offset: -5 * 3600, ..Default::default() };
+/// assert_eq!(naturaltime(in_new_york, &options).unwrap(), "5 minutes ago");
 /// ```
 pub fn naturaltime(
     value: impl Into<TimeValue>,
@@ -268,23 +291,31 @@ pub fn naturaltime(
 
 /// [`Locale::naturalday`] in English.
 ///
+/// "Today" is the date in UTC, not on the machine's clock as in Python, unless the value has a
+/// UTC offset or the options say how far the local clock is ahead.
+///
 /// ```
 /// use python_humanize_rs::{naturalday, Date, DateTime, NaturalDayOptions};
 /// let now = DateTime::new(2023, 11, 14, 22, 13, 20, 0).unwrap();
 /// let options = NaturalDayOptions { now: Some(now), ..Default::default() };
 /// assert_eq!(naturalday(Date::new(2023, 11, 15).unwrap(), &options), "tomorrow");
 /// assert_eq!(naturalday(Date::new(2023, 12, 25).unwrap(), &options), "Dec 25");
+///
+/// let now = now.with_offset(0).unwrap();
+/// let istanbul = NaturalDayOptions { now: Some(now), local_offset: 3 * 3600, ..Default::default() };
+/// assert_eq!(naturalday(Date::new(2023, 11, 15).unwrap(), &istanbul), "today");
 /// ```
 pub fn naturalday(value: impl Into<Day>, options: &NaturalDayOptions) -> String {
     Locale::english().naturalday(value, options)
 }
 
-/// [`Locale::naturaldate`] in English.
+/// [`Locale::naturaldate`] in English. "Today" is the date in UTC, as in [`naturalday`], unless
+/// the value has a UTC offset or the options say how far the local clock is ahead.
 ///
 /// ```
 /// use python_humanize_rs::{naturaldate, Date, DateTime, NaturalDateOptions};
 /// let now = DateTime::new(2023, 11, 14, 22, 13, 20, 0).unwrap();
-/// let options = NaturalDateOptions { now: Some(now) };
+/// let options = NaturalDateOptions { now: Some(now), ..Default::default() };
 /// assert_eq!(naturaldate(Date::new(2023, 12, 25).unwrap(), &options), "Dec 25");
 /// assert_eq!(naturaldate(Date::new(2021, 9, 5).unwrap(), &options), "Sep 05 2021");
 /// ```
@@ -427,6 +458,9 @@ impl Locale {
     /// Fails as humanize does for a `minimum_unit` above seconds and for times outside years 1
     /// to 9999.
     ///
+    /// A datetime without a UTC offset is UTC, not the time on the machine's clock as in
+    /// Python, unless [`NaturalTimeOptions::local_offset`] is set.
+    ///
     /// ```
     /// use python_humanize_rs::{DateTime, Locale, NaturalTimeOptions, TimeDelta};
     /// let de = Locale::new("de_DE").unwrap();
@@ -440,14 +474,16 @@ impl Locale {
         value: impl Into<TimeValue>,
         options: &NaturalTimeOptions,
     ) -> Result<String, Error> {
+        let local = options.local_offset;
         let value = match value.into() {
-            TimeValue::DateTime(v) => TimeValue::DateTime(v.to_naive_utc()?),
+            TimeValue::DateTime(v) => TimeValue::DateTime(v.to_naive_local(local)?),
             other => other,
         };
         let now = match options.when {
-            Some(when) => when.to_naive_utc()?,
-            None => DateTime::now_utc(),
-        };
+            Some(when) => when,
+            None => DateTime::now_utc().with_offset(0)?,
+        }
+        .to_naive_local(local)?;
         let (delta, future) = match value {
             TimeValue::DateTime(v) => (now - v, v > now),
             TimeValue::TimeDelta(d) => (d, now.checked_sub(d)? > now),
@@ -478,6 +514,9 @@ impl Locale {
 
     /// "today", "tomorrow" or "yesterday", or else the date in `format`.
     ///
+    /// "Today" is the date in UTC, not on the machine's clock as in Python, unless the value has
+    /// a UTC offset or [`NaturalDayOptions::local_offset`] is set.
+    ///
     /// ```
     /// use python_humanize_rs::{Date, DateTime, Locale, NaturalDayOptions};
     /// let es = Locale::new("es_ES").unwrap();
@@ -487,35 +526,39 @@ impl Locale {
     /// ```
     pub fn naturalday(&self, value: impl Into<Day>, options: &NaturalDayOptions) -> String {
         let value = value.into();
-        let Some((date, today)) = date_and_today(value, options.now) else {
+        let Some((date, today)) = date_and_today(value, options.now, options.local_offset) else {
             return day_text(value);
         };
         match date.ordinal() - today {
             0 => self.gettext("today").into(),
             1 => self.gettext("tomorrow").into(),
             -1 => self.gettext("yesterday").into(),
-            _ => date.strftime(&options.format),
+            _ => DateTime::from_date(date).strftime_on(options.local_offset, &options.format),
         }
     }
 
     /// Like [`Locale::naturalday`], adding the year for dates about five months or more away.
     ///
+    /// "Today" is the date in UTC, not on the machine's clock as in Python, unless the value has
+    /// a UTC offset or [`NaturalDateOptions::local_offset`] is set.
+    ///
     /// ```
     /// use python_humanize_rs::{Date, DateTime, Locale, NaturalDateOptions};
     /// let now = DateTime::new(2023, 11, 14, 22, 13, 20, 0).unwrap();
-    /// let options = NaturalDateOptions { now: Some(now) };
+    /// let options = NaturalDateOptions { now: Some(now), ..Default::default() };
     /// let en = Locale::english();
     /// assert_eq!(en.naturaldate(Date::new(2024, 6, 1).unwrap(), &options), "Jun 01 2024");
     /// ```
     pub fn naturaldate(&self, value: impl Into<Day>, options: &NaturalDateOptions) -> String {
         let value = value.into();
-        let Some((date, today)) = date_and_today(value, options.now) else {
+        let Some((date, today)) = date_and_today(value, options.now, options.local_offset) else {
             return day_text(value);
         };
         let far = (date.ordinal() - today).abs() as f64 >= 5.0 * 365.0 / 12.0;
         let day_options = NaturalDayOptions {
             format: if far { "%b %d %Y" } else { "%b %d" }.into(),
             now: options.now,
+            local_offset: options.local_offset,
         };
         self.naturalday(value, &day_options)
     }
@@ -629,6 +672,7 @@ impl Locale {
         let mut texts: Vec<String> = Vec::new();
         for (unit, singular, plural, amount) in amounts {
             if amount.f() > 0.0 || (texts.is_empty() && unit == min_unit) {
+                check_finite(amount.f())?;
                 let n = if 1.0 < amount.f() && amount.f() < 2.0 {
                     2
                 } else {
@@ -670,14 +714,18 @@ impl Locale {
 }
 
 /// The value's date and today's ordinal, as humanize computes them: today in the value's own UTC
-/// offset when it has one. `None` when today falls outside years 1 to 9999.
-fn date_and_today(value: Day, now: Option<DateTime>) -> Option<(Date, i64)> {
-    let now = now.unwrap_or_else(DateTime::now_utc);
+/// offset when it has one, else on the local clock, `local` seconds ahead of UTC. `None` when
+/// today falls outside years 1 to 9999.
+fn date_and_today(value: Day, now: Option<DateTime>, local: i32) -> Option<(Date, i64)> {
+    let now = match now {
+        Some(now) => now,
+        None => DateTime::now_utc().with_offset(0).ok()?,
+    };
     let (date, offset) = match value {
         Day::Date(d) => (d, None),
         Day::DateTime(t) => (t.date(), t.offset()),
     };
-    let today = now.date_at_offset(offset.unwrap_or(0))?;
+    let today = now.date_at_offset(offset.unwrap_or(local), local)?;
     Some((date, today.ordinal()))
 }
 
@@ -692,62 +740,20 @@ fn day_text(value: Day) -> String {
 /// else as a `float`.
 fn rounding_by_fmt(format: &str, value: f64) -> Result<Num, Error> {
     let text = percent(format, &[Arg::Float(value)])?;
-    if let Some(i) = py_int(&text) {
-        return Ok(Num::Int(i));
+    match py_int(&text) {
+        Some(i) => Ok(Num::Int(i)),
+        None => parse_float(&text).map(Num::Float),
     }
-    py_float(&text)
-        .map(Num::Float)
-        .ok_or_else(|| Error::InvalidFormat {
-            exception: "ValueError",
-            message: format!(
-                "could not convert string to float: {}",
-                crate::error::str_repr(&text)
-            ),
-        })
-}
-
-/// Digits with single underscores between them, as Python's `int()` and `float()` read them.
-fn strip_underscores(s: &str) -> Option<String> {
-    let b = s.as_bytes();
-    for (i, &c) in b.iter().enumerate() {
-        if c == b'_' {
-            let before = i > 0 && b[i - 1].is_ascii_digit();
-            let after = b.get(i + 1).is_some_and(u8::is_ascii_digit);
-            if !before || !after {
-                return None;
-            }
-        }
-    }
-    Some(s.replace('_', ""))
 }
 
 /// Python's `int(text)`, `None` where it raises `ValueError` (or past `i64`).
 fn py_int(text: &str) -> Option<i64> {
-    let t = strip_underscores(text.trim())?;
-    let digits = t.strip_prefix(['+', '-']).unwrap_or(&t);
+    let text = number_text(text)?;
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(&text);
     if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    t.parse().ok()
-}
-
-/// Python's `float(text)`, `None` where it raises `ValueError`.
-fn py_float(text: &str) -> Option<f64> {
-    let t = strip_underscores(text.trim())?;
-    let body = t
-        .strip_prefix(['+', '-'])
-        .unwrap_or(&t)
-        .to_ascii_lowercase();
-    let special = matches!(body.as_str(), "inf" | "infinity" | "nan");
-    let numeric = !body.is_empty()
-        && body
-            .bytes()
-            .all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'+' | b'-'))
-        && body.bytes().any(|c| c.is_ascii_digit());
-    if !special && !numeric {
-        return None;
-    }
-    t.parse().ok()
+    text.parse().ok()
 }
 
 /// A Python number in `precisedelta`'s arithmetic: an `int` stays an `int` until a `float`
@@ -774,15 +780,15 @@ impl Num {
     }
 
     fn add(self, other: Num) -> Num {
-        self.both(other, |a, b| a + b, |a, b| a + b)
+        self.both(other, i64::saturating_add, |a, b| a + b)
     }
 
     fn sub(self, other: Num) -> Num {
-        self.both(other, |a, b| a - b, |a, b| a - b)
+        self.both(other, i64::saturating_sub, |a, b| a - b)
     }
 
     fn mul(self, other: Num) -> Num {
-        self.both(other, |a, b| a * b, |a, b| a * b)
+        self.both(other, i64::saturating_mul, |a, b| a * b)
     }
 
     fn div(self, other: Num) -> f64 {

@@ -1,5 +1,6 @@
 //! Python's `datetime.timedelta`, `datetime.date` and `datetime.datetime`, with the arithmetic,
-//! range errors and `strftime` humanize relies on. A naive datetime counts as UTC throughout.
+//! range errors and `strftime` humanize relies on. A naive datetime counts as UTC, except where
+//! a function takes the offset of the local clock.
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -348,8 +349,13 @@ impl Date {
 
     /// `date.strftime(format)`: the C-locale (English) output, with hours, minutes and seconds
     /// zero and `%z`/`%Z` empty. See [`DateTime::strftime`] for the directives.
+    ///
+    /// ```
+    /// use python_humanize_rs::Date;
+    /// assert_eq!(Date::new(2023, 3, 5).unwrap().strftime("%-d %B, %F"), "5 March, 2023-03-05");
+    /// ```
     pub fn strftime(self, format: &str) -> String {
-        strftime(self, (0, 0, 0, 0), None, format)
+        DateTime::from_date(self).strftime(format)
     }
 
     /// `date - date`.
@@ -386,7 +392,7 @@ impl FromStr for Date {
         let invalid = || {
             Error::InvalidValue(format!(
                 "Invalid isoformat string: {}",
-                crate::error::str_repr(s)
+                crate::text::str_repr(s)
             ))
         };
         let b = s.as_bytes();
@@ -487,7 +493,7 @@ impl DateTime {
     /// assert_eq!(t.strftime("%z %Z"), "+0100 UTC+01:00");
     /// ```
     pub fn with_offset(self, offset_seconds: i32) -> Result<DateTime, Error> {
-        if offset_seconds.abs() >= 86_400 {
+        if offset_seconds.unsigned_abs() >= 86_400 {
             return Err(Error::InvalidValue(
                 "offset must be a timedelta strictly between -timedelta(hours=24) and timedelta(hours=24).".into(),
             ));
@@ -562,13 +568,18 @@ impl DateTime {
     }
 
     /// Microseconds since 0001-01-01 00:00 UTC (a naive datetime counts as UTC).
-    pub(crate) fn utc_micros(self) -> i128 {
-        self.local_micros() - i128::from(self.offset.unwrap_or(0)) * US_PER_SEC
+    fn utc_micros(self) -> i128 {
+        self.instant(0)
     }
 
-    /// The date of this instant at UTC offset `offset` (seconds), `None` outside years 1 to 9999.
-    pub(crate) fn date_at_offset(self, offset: i32) -> Option<Date> {
-        let us = self.utc_micros() + i128::from(offset) * US_PER_SEC;
+    fn instant(self, local: i32) -> i128 {
+        self.local_micros() - i128::from(self.offset.unwrap_or(local)) * US_PER_SEC
+    }
+
+    /// The date of this instant at UTC offset `offset`, a naive datetime read on a clock `local`
+    /// seconds ahead of UTC. `None` outside years 1 to 9999.
+    pub(crate) fn date_at_offset(self, offset: i32, local: i32) -> Option<Date> {
+        let us = self.instant(local) + i128::from(offset) * US_PER_SEC;
         Some(DateTime::from_local_micros(us, None)?.date)
     }
 
@@ -591,14 +602,20 @@ impl DateTime {
     /// naive UTC datetime (a naive datetime comes back unchanged). Fails with Python's
     /// `ValueError` when that falls outside years 1 to 9999.
     pub fn to_naive_utc(self) -> Result<DateTime, Error> {
+        self.to_naive_local(0)
+    }
+
+    pub(crate) fn to_naive_local(self, local: i32) -> Result<DateTime, Error> {
         if self.offset.is_none() {
             return Ok(self);
         }
-        let us = self.utc_micros();
-        DateTime::from_local_micros(us, None).ok_or_else(|| {
-            let year = if us < 0 { 0 } else { 10000 };
-            Error::InvalidValue(format!("year {year} is out of range"))
-        })
+        let us = self.instant(local) + i128::from(local) * US_PER_SEC;
+        DateTime::from_local_micros(us, None)
+            .filter(|_| us >= US_PER_DAY)
+            .ok_or_else(|| {
+                let year = if us < US_PER_DAY { 0 } else { 10000 };
+                Error::InvalidValue(format!("year {year} is out of range"))
+            })
     }
 
     /// `self + delta`, failing as Python does (`OverflowError: date value out of range`)
@@ -622,21 +639,153 @@ impl DateTime {
             .ok_or_else(date_out_of_range)
     }
 
-    /// `datetime.strftime(format)` in the C locale: `%a %A %w %d %b %B %m %y %Y %H %I %p %M %S
-    /// %f %z %Z %j %U %W %c %x %X %G %u %V %%`. Any other directive is copied as it is.
+    /// `datetime.strftime(format)` in the C locale, by the rules of Linux (glibc) where systems
+    /// differ: `%a %A %b %B %c %C %d %D %e %f %F %g %G %h %H %I %j %k %l %m %M %n %p %P %r %R %s
+    /// %S %t %T %u %U %V %w %W %x %X %y %Y %z %:z %Z %%`. The numbers take the flags `-` (no
+    /// padding), `_` (spaces) and `0` (zeros). `%s` reads the time as UTC. Any other directive is
+    /// copied as it is.
     ///
     /// ```
     /// use python_humanize_rs::DateTime;
     /// let t = DateTime::new(2023, 11, 4, 13, 2, 3, 45).unwrap();
     /// assert_eq!(t.strftime("%c|%I %p|%f|%j"), "Sat Nov  4 13:02:03 2023|01 PM|000045|308");
+    /// assert_eq!(t.strftime("%-d %B|%_d|%-I %p|%F %R"), "4 November| 4|1 PM|2023-11-04 13:02");
     /// ```
     pub fn strftime(self, format: &str) -> String {
-        strftime(
-            self.date,
-            (self.hour, self.minute, self.second, self.microsecond),
-            Some(self.offset),
-            format,
-        )
+        self.strftime_on(0, format)
+    }
+
+    pub(crate) fn strftime_on(self, local_offset: i32, format: &str) -> String {
+        let mut out = String::with_capacity(format.len() + 16);
+        let mut chars = format.chars();
+        while let Some(c) = chars.next() {
+            if c != '%' {
+                out.push(c);
+                continue;
+            }
+            let rest = chars.as_str();
+            if let Some(after) = rest.strip_prefix(":z") {
+                out.push_str(&self.offset_text(":"));
+                chars = after.chars();
+                continue;
+            }
+            let mut code = chars.next();
+            let mut pad = None;
+            while let Some('-' | '_' | '0') = code {
+                pad = code;
+                code = chars.next();
+            }
+            let mut modifier = None;
+            if let Some('E' | 'O') = code {
+                modifier = code;
+                code = chars.next();
+            }
+            let plain = pad.is_none() && modifier.is_none();
+            let field = match code {
+                Some('z' | 'Z') if !plain => Some(Field::Text(String::new())),
+                Some('f') if !plain => None,
+                Some(code) if takes_modifier(code, modifier) => self.field(code, local_offset),
+                _ => None,
+            };
+            match field {
+                None => {
+                    out.push('%');
+                    out.push_str(&rest[..rest.len() - chars.as_str().len()]);
+                }
+                Some(Field::Text(text)) => out.push_str(&text),
+                Some(Field::Number(n, width, fill)) => {
+                    let digits = n.to_string();
+                    let (width, fill) = match pad {
+                        Some('-') => (0, fill),
+                        Some('_') => (width, ' '),
+                        Some(_) => (width, '0'),
+                        None => (width, fill),
+                    };
+                    out.extend(std::iter::repeat_n(
+                        fill,
+                        width.saturating_sub(digits.len()),
+                    ));
+                    out.push_str(&digits);
+                }
+            }
+        }
+        out
+    }
+
+    fn offset_text(self, sep: &str) -> String {
+        self.offset.map(|o| offset_text(o, sep)).unwrap_or_default()
+    }
+
+    fn field(self, code: char, local_offset: i32) -> Option<Field> {
+        let DateTime {
+            date,
+            hour,
+            minute,
+            second,
+            ..
+        } = self;
+        let weekday = date.weekday() as usize;
+        let day_name = DAYS[weekday];
+        let month_name = MONTHS[usize::from(date.month) - 1];
+        let hour12 = if hour % 12 == 0 { 12 } else { hour % 12 };
+        let half = if hour < 12 { "AM" } else { "PM" };
+        let (year, month, day) = (date.year, date.month, date.day);
+        let two = |n: i64| Field::Number(n, 2, '0');
+        let week = |days_in: usize| two((date.day_of_year() + 6 - days_in as i64) / 7);
+        Some(match code {
+            'a' => Field::Text(day_name[..3].into()),
+            'A' => Field::Text(day_name.into()),
+            'b' | 'h' => Field::Text(month_name[..3].into()),
+            'B' => Field::Text(month_name.into()),
+            'c' => Field::Text(format!(
+                "{} {} {day:>2} {hour:02}:{minute:02}:{second:02} {year:04}",
+                &day_name[..3],
+                &month_name[..3],
+            )),
+            'C' => two(i64::from(year / 100)),
+            'd' => two(day.into()),
+            'D' | 'x' => Field::Text(format!("{month:02}/{day:02}/{:02}", year % 100)),
+            'e' => Field::Number(day.into(), 2, ' '),
+            'f' => Field::Number(self.microsecond.into(), 6, '0'),
+            'F' => Field::Text(date.to_string()),
+            'g' => two(date.iso_calendar().0 % 100),
+            'G' => Field::Number(date.iso_calendar().0, 4, '0'),
+            'H' => two(hour.into()),
+            'I' => two(hour12.into()),
+            'j' => Field::Number(date.day_of_year(), 3, '0'),
+            'k' => Field::Number(hour.into(), 2, ' '),
+            'l' => Field::Number(hour12.into(), 2, ' '),
+            'm' => two(month.into()),
+            'M' => two(minute.into()),
+            'n' => Field::Text("\n".into()),
+            'p' => Field::Text(half.into()),
+            'P' => Field::Text(half.to_lowercase()),
+            'r' => Field::Text(format!("{hour12:02}:{minute:02}:{second:02} {half}")),
+            'R' => Field::Text(format!("{hour:02}:{minute:02}")),
+            's' => {
+                let days = date.ordinal() - UNIX_EPOCH_ORDINAL;
+                let clock = i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second);
+                Field::Number(days * 86_400 + clock - i64::from(local_offset), 1, '0')
+            }
+            'S' => two(second.into()),
+            't' => Field::Text("\t".into()),
+            'T' | 'X' => Field::Text(format!("{hour:02}:{minute:02}:{second:02}")),
+            'u' => Field::Number(weekday as i64 + 1, 1, '0'),
+            'U' => week((weekday + 1) % 7),
+            'V' => two(date.iso_calendar().1),
+            'w' => Field::Number((weekday as i64 + 1) % 7, 1, '0'),
+            'W' => week(weekday),
+            'y' => two(i64::from(year % 100)),
+            'Y' => Field::Number(year.into(), 4, '0'),
+            'z' => Field::Text(self.offset_text("")),
+            'Z' => Field::Text(match self.offset {
+                Some(0) => "UTC".into(),
+                Some(o) => format!("UTC{}", offset_text(o, ":")),
+                None => String::new(),
+            }),
+            '%' => Field::Text("%".into()),
+            _ => return None,
+        })
     }
 }
 
@@ -711,7 +860,7 @@ impl FromStr for DateTime {
         let invalid = || {
             Error::InvalidValue(format!(
                 "Invalid isoformat string: {}",
-                crate::error::str_repr(s)
+                crate::text::str_repr(s)
             ))
         };
         if s.len() < 10 || !s.is_char_boundary(10) {
@@ -794,76 +943,17 @@ fn offset_text(offset: i32, sep: &str) -> String {
     out
 }
 
-/// Formats a date with a time of day. `offset` is `None` for a `date` (no `%z`/`%Z` at all) and
-/// `Some(None)` for a naive datetime.
-fn strftime(
-    date: Date,
-    time: (u8, u8, u8, u32),
-    offset: Option<Option<i32>>,
-    format: &str,
-) -> String {
-    let (hour, minute, second, micro) = time;
-    let weekday = date.weekday() as usize;
-    let sunday_based = (weekday + 1) % 7;
-    let yday = date.day_of_year();
-    let year = date.year;
-    let mut out = String::with_capacity(format.len() + 16);
-    let mut chars = format.chars();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            out.push(c);
-            continue;
-        }
-        let Some(d) = chars.next() else {
-            out.push('%');
-            break;
-        };
-        let text = match d {
-            'a' => DAYS[weekday][..3].to_string(),
-            'A' => DAYS[weekday].to_string(),
-            'w' => sunday_based.to_string(),
-            'd' => format!("{:02}", date.day),
-            'e' => format!("{:>2}", date.day),
-            'b' => MONTHS[usize::from(date.month) - 1][..3].to_string(),
-            'B' => MONTHS[usize::from(date.month) - 1].to_string(),
-            'm' => format!("{:02}", date.month),
-            'y' => format!("{:02}", year % 100),
-            'Y' => format!("{year:04}"),
-            'H' => format!("{hour:02}"),
-            'I' => format!("{:02}", if hour % 12 == 0 { 12 } else { hour % 12 }),
-            'p' => (if hour < 12 { "AM" } else { "PM" }).to_string(),
-            'M' => format!("{minute:02}"),
-            'S' => format!("{second:02}"),
-            'f' => format!("{micro:06}"),
-            'z' => match offset {
-                Some(Some(o)) => offset_text(o, ""),
-                _ => String::new(),
-            },
-            'Z' => match offset {
-                Some(Some(0)) => "UTC".to_string(),
-                Some(Some(o)) => format!("UTC{}", offset_text(o, ":")),
-                _ => String::new(),
-            },
-            'j' => format!("{yday:03}"),
-            'U' => format!("{:02}", (yday - 1 + 7 - sunday_based as i64) / 7),
-            'W' => format!("{:02}", (yday - 1 + 7 - weekday as i64) / 7),
-            'c' => format!(
-                "{} {} {:>2} {hour:02}:{minute:02}:{second:02} {year:04}",
-                &DAYS[weekday][..3],
-                &MONTHS[usize::from(date.month) - 1][..3],
-                date.day
-            ),
-            'x' => format!("{:02}/{:02}/{:02}", date.month, date.day, year % 100),
-            'X' => format!("{hour:02}:{minute:02}:{second:02}"),
-            'G' => format!("{:04}", date.iso_calendar().0),
-            'u' => (weekday + 1).to_string(),
-            'V' => format!("{:02}", date.iso_calendar().1),
-            '%' => "%".to_string(),
-            other => format!("%{other}"),
-        };
-        out.push_str(&text);
+enum Field {
+    Text(String),
+    Number(i64, usize, char),
+}
+
+fn takes_modifier(code: char, modifier: Option<char>) -> bool {
+    match modifier {
+        None => true,
+        Some('E') => "cCnpPrRstTuxXyY".contains(code),
+        Some(_) => "bBCdeghGHIjklmMnpPrRsStTuUVwWy".contains(code),
     }
-    out
 }
 
 #[cfg(test)]
