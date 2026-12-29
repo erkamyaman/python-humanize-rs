@@ -880,7 +880,7 @@ impl FromStr for DateTime {
             .ok_or_else(invalid)?;
         let tz_at = rest.find(['+', '-', 'Z']).unwrap_or(rest.len());
         let (time, tz) = rest.split_at(tz_at);
-        let (hms, frac) = match time.split_once('.') {
+        let (hms, frac) = match time.split_once(['.', ',']) {
             Some((hms, frac)) => (hms, Some(frac)),
             None => (time, None),
         };
@@ -979,4 +979,13 @@ mod tests {
             "0001|0001|005|00|01|5|01|5"
         );
     }
+
+    #[test]
+    fn fromisoformat_comma_fraction() {
+        let t: DateTime = "2023-11-14T22:13:20,123456".parse().unwrap();
+        assert_eq!(t.to_string(), "2023-11-14 22:13:20.123456");
+        let t: DateTime = "2023-11-14T22:13:20.123".parse().unwrap();
+        assert_eq!(t.to_string(), "2023-11-14 22:13:20.123000");
+    }
+
 }
