@@ -88,6 +88,18 @@ impl TimeDelta {
         TimeDelta::from_micros(i128::from(seconds) * US_PER_SEC)
     }
 
+    /// `timedelta(weeks=weeks)`.
+    ///
+    /// ```
+    /// use python_humanize_rs::TimeDelta;
+    /// assert_eq!(TimeDelta::from_weeks(1).unwrap().days(), 7);
+    /// ```
+    pub fn from_weeks(weeks: i64) -> Result<TimeDelta, Error> {
+        let days = weeks.checked_mul(7).ok_or_else(c_int_overflow)?;
+
+        TimeDelta::new(days, 0, 0)
+    }
+
     /// `timedelta(seconds=seconds)` for a float: rounded half-even to whole microseconds, as
     /// Python does. NaN fails with `ValueError`, infinities and values past the range with
     /// `OverflowError`, with Python's messages.
@@ -1182,5 +1194,13 @@ mod tests {
                 format!("Invalid isoformat string: '{s}'")
             );
         }
+    }
+
+    #[test]
+    fn timedelta_from_weeks() {
+        let d = TimeDelta::from_weeks(1).unwrap();
+        assert_eq!((d.days(), d.seconds()), (7, 0));
+        assert_eq!(TimeDelta::from_weeks(-1).unwrap().days(), -7);
+        assert!(TimeDelta::from_weeks(i64::MAX).is_err());
     }
 }
