@@ -396,6 +396,14 @@ impl FromStr for Date {
             ))
         };
         let b = s.as_bytes();
+        if b.len() == 8 && b.iter().all(|c| c.is_ascii_digit()) {
+            let year: i32 = s[0..4].parse().map_err(|_| invalid())?;
+            let month: u32 = s[4..6].parse().map_err(|_| invalid())?;
+            let day: u32 = s[6..8].parse().map_err(|_| invalid())?;
+
+            return Date::new(year, month, day);
+        }
+
         if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
             return Err(invalid());
         }
@@ -979,4 +987,13 @@ mod tests {
             "0001|0001|005|00|01|5|01|5"
         );
     }
+
+    #[test]
+    fn date_fromisoformat_compact() {
+        let d: Date = "20231114".parse().unwrap();
+        assert_eq!(d.to_string(), "2023-11-14");
+        assert_eq!("2023-11-14".parse::<Date>().unwrap().to_string(), "2023-11-14");
+        assert!("20231140".parse::<Date>().is_err());
+    }
+
 }
