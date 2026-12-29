@@ -932,7 +932,11 @@ impl FromStr for DateTime {
         if tz == "Z" {
             return t.with_offset(0);
         }
-        let sign = if tz.starts_with('-') { -1 } else { 1 };
+        let sign = match tz.as_bytes()[0] {
+            b'+' => 1,
+            b'-' => -1,
+            _ => return Err(invalid()),
+        };
         let [hour, minute, second] = iso_clock(&tz.as_bytes()[1..]).ok_or_else(invalid)?;
         t.with_offset(sign * (hour * 3600 + minute * 60 + second) as i32)
     }
@@ -1090,5 +1094,16 @@ mod tests {
         let t: DateTime = "2023-11-14T22:13:20.12345678".parse().unwrap();
         assert_eq!(t.to_string(), "2023-11-14 22:13:20.123456");
         assert!("2023-11-14T22:13:20.123456".parse::<DateTime>().is_ok());
+    }
+
+    #[test]
+    fn fromisoformat_text_that_is_no_offset() {
+        for zone in ["Z05:00", "Z0530", "Z05", "ZZ", "z", "+1é2", "+0é301"] {
+            let s = format!("2023-11-14T22:13:20{zone}");
+            assert_eq!(
+                s.parse::<DateTime>().unwrap_err().to_string(),
+                format!("Invalid isoformat string: '{s}'")
+            );
+        }
     }
 }
