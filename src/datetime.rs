@@ -180,6 +180,17 @@ impl TimeDelta {
         let us = self.total_micros().abs();
         TimeDelta::from_micros(us).unwrap_or(self)
     }
+
+    /// `timedelta + timedelta`. Fails past 999,999,999 days, as Python's OverflowError does.
+    ///
+    /// ```
+    /// use python_humanize_rs::TimeDelta;
+    /// let d = TimeDelta::new(0, 7200, 0).unwrap();
+    /// assert_eq!(TimeDelta::from_secs(90).unwrap().checked_add(d).unwrap().seconds(), 7290);
+    /// ```
+    pub fn checked_add(self, other: TimeDelta) -> Result<TimeDelta, Error> {
+        TimeDelta::from_micros(self.total_micros() + other.total_micros())
+    }
 }
 
 fn c_int_overflow() -> Error {
@@ -1182,5 +1193,20 @@ mod tests {
                 format!("Invalid isoformat string: '{s}'")
             );
         }
+    }
+
+    #[test]
+    fn timedelta_checked_add() {
+        let a = TimeDelta::new(1, 90, 0).unwrap();
+        let b = TimeDelta::new(0, 7200, 0).unwrap();
+        let s = a.checked_add(b).unwrap();
+        assert_eq!((s.days(), s.seconds()), (1, 7290));
+        let max = TimeDelta::new(999_999_999, 0, 0).unwrap();
+        assert_eq!(
+            max.checked_add(TimeDelta::new(1, 0, 0).unwrap())
+                .unwrap_err()
+                .to_string(),
+            "days=1000000000; must have magnitude <= 999999999"
+        );
     }
 }
