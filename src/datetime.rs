@@ -913,12 +913,25 @@ impl FromStr for DateTime {
             }
         };
         let parts: Vec<&str> = hms.split(':').collect();
-        if parts.len() < 2 || parts.len() > 3 {
-            return Err(invalid());
+        let mut hour = 0u32;
+        let mut minute = 0u32;
+        let mut second = 0u32;
+        let mut compact = false;
+        if parts.len() == 1 && parts[0].len() == 6 && parts[0].bytes().all(|b| b.is_ascii_digit()) {
+            let c = parts[0];
+            hour = two(&c[..2])?;
+            minute = two(&c[2..4])?;
+            second = two(&c[4..])?;
+            compact = true;
         }
-        let hour = two(parts[0])?;
-        let minute = two(parts[1])?;
-        let second = parts.get(2).map(|p| two(p)).transpose()?.unwrap_or(0);
+        if !compact {
+            if parts.len() < 2 || parts.len() > 3 {
+                return Err(invalid());
+            }
+            hour = two(parts[0])?;
+            minute = two(parts[1])?;
+            second = parts.get(2).map(|p| two(p)).transpose()?.unwrap_or(0);
+        }
         let microsecond = match frac {
             Some(f) if (1..=6).contains(&f.len()) && f.bytes().all(|c| c.is_ascii_digit()) => {
                 f.parse::<u32>().map_err(|_| invalid())? * 10u32.pow(6 - f.len() as u32)
@@ -1057,5 +1070,14 @@ mod tests {
             "2023-11-14"
         );
         assert!("20231140".parse::<Date>().is_err());
+    }
+
+    #[test]
+    fn fromisoformat_compact_hms() {
+        let t: DateTime = "2023-11-14T221320".parse().unwrap();
+        assert_eq!(t.to_string(), "2023-11-14 22:13:20");
+        let t: DateTime = "2023-11-14T221320.123".parse().unwrap();
+        assert_eq!(t.to_string(), "2023-11-14 22:13:20.123000");
+        assert!("2023-11-14T22:13:20".parse::<DateTime>().is_ok());
     }
 }
