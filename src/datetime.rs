@@ -897,6 +897,7 @@ impl FromStr for DateTime {
         }
         let rest = rest
             .strip_prefix('T')
+            .or_else(|| rest.strip_prefix('t'))
             .or_else(|| rest.strip_prefix(' '))
             .ok_or_else(invalid)?;
         let tz_at = rest.find(['+', '-', 'Z']).unwrap_or(rest.len());
@@ -1061,5 +1062,13 @@ mod tests {
         assert_eq!(t.to_string(), "2023-11-14 22:13:00");
         assert!("2023-11-14T22:13".parse::<DateTime>().is_ok());
         assert!("2023-11-14T22:13:20".parse::<DateTime>().is_ok());
+    }
+
+    #[test]
+    fn fromisoformat_lowercase_t() {
+        let t: DateTime = "2023-11-14t22:13:20".parse().unwrap();
+        assert_eq!(t.to_string(), "2023-11-14 22:13:20");
+        assert!("2023-11-14T22:13:20".parse::<DateTime>().is_ok());
+        assert!("2023-11-14 22:13:20".parse::<DateTime>().is_ok());
     }
 }
