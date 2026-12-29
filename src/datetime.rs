@@ -921,7 +921,15 @@ impl FromStr for DateTime {
             return t.with_offset(0);
         }
         let sign = if tz.starts_with('-') { -1 } else { 1 };
-        let fields: Vec<&str> = tz[1..].split(':').collect();
+        let body = &tz[1..];
+        if !body.contains(':') && body.len() == 4 {
+            let hour = two(&body[..2])?;
+            let minute = two(&body[2..])?;
+
+            return t.with_offset(sign * (hour as i32 * 3600 + minute as i32 * 60));
+        }
+
+        let fields: Vec<&str> = body.split(':').collect();
         if fields.len() < 2 || fields.len() > 3 {
             return Err(invalid());
         }
@@ -979,4 +987,16 @@ mod tests {
             "0001|0001|005|00|01|5|01|5"
         );
     }
+
+    #[test]
+    fn fromisoformat_compact_offset_hhmm() {
+        let t: DateTime = "2023-11-14T22:13:20+0000".parse().unwrap();
+        assert_eq!(t.to_string(), "2023-11-14 22:13:20+00:00");
+        let t: DateTime = "2023-11-14T22:13:20+0530".parse().unwrap();
+        assert_eq!(t.to_string(), "2023-11-14 22:13:20+05:30");
+        let t: DateTime = "2023-11-14T22:13:20-0500".parse().unwrap();
+        assert_eq!(t.to_string(), "2023-11-14 22:13:20-05:00");
+        assert!("2023-11-14T22:13:20+00:00".parse::<DateTime>().is_ok());
+    }
+
 }
