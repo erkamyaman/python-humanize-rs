@@ -180,6 +180,23 @@ impl TimeDelta {
         let us = self.total_micros().abs();
         TimeDelta::from_micros(us).unwrap_or(self)
     }
+
+    /// `timedelta * n` for a whole number. Fails past 999,999,999 days, as Python's
+    /// OverflowError does.
+    ///
+    /// ```
+    /// use python_humanize_rs::TimeDelta;
+    /// let d = TimeDelta::new(1, 90, 0).unwrap();
+    /// assert_eq!(d.checked_mul(2).unwrap().days(), 2);
+    /// ```
+    pub fn checked_mul(self, n: i64) -> Result<TimeDelta, Error> {
+        let us = self
+            .total_micros()
+            .checked_mul(i128::from(n))
+            .ok_or_else(c_int_overflow)?;
+
+        TimeDelta::from_micros(us)
+    }
 }
 
 fn c_int_overflow() -> Error {
@@ -1182,5 +1199,16 @@ mod tests {
                 format!("Invalid isoformat string: '{s}'")
             );
         }
+    }
+
+    #[test]
+    fn timedelta_checked_mul() {
+        let d = TimeDelta::new(1, 90, 0).unwrap();
+        let s = d.checked_mul(2).unwrap();
+        assert_eq!((s.days(), s.seconds()), (2, 180));
+        assert_eq!(d.checked_mul(0).unwrap(), TimeDelta::ZERO);
+        assert_eq!(d.checked_mul(-1).unwrap().days(), -2);
+        let day = TimeDelta::new(1, 0, 0).unwrap();
+        assert!(day.checked_mul(2_000_000_000).is_err());
     }
 }
