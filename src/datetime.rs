@@ -863,14 +863,27 @@ impl FromStr for DateTime {
                 crate::text::str_repr(s)
             ))
         };
-        if s.len() < 10 || !s.is_char_boundary(10) {
-            return Err(invalid());
-        }
-        let date: Date = s[..10].parse().map_err(|e| match e {
-            Error::InvalidValue(m) if !m.starts_with("Invalid") => Error::InvalidValue(m),
-            _ => invalid(),
-        })?;
-        let rest = &s[10..];
+        let compact_date = s.len() >= 8
+            && s.is_char_boundary(8)
+            && s.as_bytes()[..8].iter().all(|b| b.is_ascii_digit());
+        let (date, rest) = match compact_date {
+            true => {
+                let year: i32 = s[0..4].parse().map_err(|_| invalid())?;
+                let month: u32 = s[4..6].parse().map_err(|_| invalid())?;
+                let day: u32 = s[6..8].parse().map_err(|_| invalid())?;
+                (Date::new(year, month, day)?, &s[8..])
+            }
+            false => {
+                if s.len() < 10 || !s.is_char_boundary(10) {
+                    return Err(invalid());
+                }
+                let date: Date = s[..10].parse().map_err(|e| match e {
+                    Error::InvalidValue(m) if !m.starts_with("Invalid") => Error::InvalidValue(m),
+                    _ => invalid(),
+                })?;
+                (date, &s[10..])
+            }
+        };
         if rest.is_empty() {
             return Ok(DateTime::from_date(date));
         }
@@ -1016,5 +1029,14 @@ mod tests {
         let t: DateTime = "2023-11-14T12:00:00+053059".parse().unwrap();
         assert_eq!(t.to_string(), "2023-11-14 12:00:00+05:30:59");
         assert!("2023-11-14T22:13:20+00:00:00".parse::<DateTime>().is_ok());
+    }
+
+    #[test]
+    fn fromisoformat_compact_date() {
+        let t: DateTime = "20231114".parse().unwrap();
+        assert_eq!(t.to_string(), "2023-11-14 00:00:00");
+        let t: DateTime = "20231114T22:13:20".parse().unwrap();
+        assert_eq!(t.to_string(), "2023-11-14 22:13:20");
+        assert!("2023-11-14T22:13:20".parse::<DateTime>().is_ok());
     }
 }
