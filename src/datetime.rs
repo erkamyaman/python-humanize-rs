@@ -298,6 +298,17 @@ impl TimeDelta {
 
         TimeDelta::from_micros(us)
     }
+
+    /// `-timedelta`. Fails past 999,999,999 days, as Python's OverflowError does.
+    ///
+    /// ```
+    /// use python_humanize_rs::TimeDelta;
+    /// let d = TimeDelta::new(1, 90, 0).unwrap();
+    /// assert_eq!(d.checked_neg().unwrap().days(), -2);
+    /// ```
+    pub fn checked_neg(self) -> Result<TimeDelta, Error> {
+        TimeDelta::from_micros(-self.total_micros())
+    }
 }
 
 impl fmt::Display for TimeDelta {
@@ -1468,5 +1479,21 @@ mod tests {
             (-1, 86399, 999_999)
         );
         assert_eq!(TimeDelta::from_micros(1_500_000).unwrap().seconds(), 1);
+    }
+
+    #[test]
+    fn timedelta_checked_neg() {
+        let d = TimeDelta::new(1, 90, 0).unwrap();
+        let n = d.checked_neg().unwrap();
+        assert_eq!((n.days(), n.seconds()), (-2, 86310));
+        assert_eq!(TimeDelta::ZERO.checked_neg().unwrap(), TimeDelta::ZERO);
+        assert_eq!(
+            TimeDelta::from_days(-999_999_999)
+                .unwrap()
+                .checked_neg()
+                .unwrap()
+                .days(),
+            999_999_999
+        );
     }
 }
