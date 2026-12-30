@@ -234,7 +234,12 @@ impl TimeDelta {
     /// assert_eq!(TimeDelta::new(1, 90, 0).unwrap().total_seconds(), 86490.0);
     /// ```
     pub fn total_seconds(self) -> f64 {
-        self.total_micros() as f64 / 1e6
+        let us = self.total_micros();
+        if us.unsigned_abs() <= 1 << 53 {
+            return us as f64 / 1e6;
+        }
+
+        format!("{us}e-6").parse().expect("a whole number")
     }
 
     /// `abs(delta)`: the same duration, never negative.
@@ -1398,6 +1403,12 @@ mod tests {
         assert_eq!(TimeDelta::from_secs(5).unwrap().total_seconds(), 5.0);
         assert_eq!(TimeDelta::new(0, 0, 3).unwrap().total_seconds(), 3e-6);
         assert_eq!(TimeDelta::from_secs(-1).unwrap().total_seconds(), -1.0);
+        let longest = TimeDelta::from_days(999_999_999).unwrap();
+        assert_eq!(longest.total_seconds(), 86_399_999_913_600.0);
+        assert_eq!(
+            TimeDelta::from_days(-201_384_096).unwrap().total_seconds(),
+            -17_399_585_894_400.0
+        );
     }
 
     #[test]
