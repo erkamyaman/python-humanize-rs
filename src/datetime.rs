@@ -507,6 +507,27 @@ impl Date {
         (year as i32, week as u32, day as u32)
     }
 
+    /// `date.fromisocalendar(year, week, day)`.
+    ///
+    /// ```
+    /// use python_humanize_rs::Date;
+    /// assert_eq!(Date::from_isocalendar(2023, 46, 2).unwrap().to_string(), "2023-11-14");
+    /// ```
+    pub fn from_isocalendar(year: i32, week: i32, day: i32) -> Result<Date, Error> {
+        if !(1..=9999).contains(&year) {
+            return Err(Error::InvalidValue(format!("Year is out of range: {year}")));
+        }
+        if day < 1 || day > 7 {
+            return Err(Error::InvalidValue(format!(
+                "Invalid day: {day} (range is [1, 7])"
+            )));
+        }
+        match Date::from_iso_calendar(year.into(), week.into(), day.into()) {
+            Some(d) => Ok(d),
+            None => Err(Error::InvalidValue(format!("Invalid week: {week}"))),
+        }
+    }
+
     /// `date.toordinal()`: 1 for January 1 of year 1.
     pub(crate) fn ordinal(self) -> i64 {
         let y = i64::from(self.year);
@@ -1625,5 +1646,29 @@ mod tests {
         );
         assert_eq!(Date::new(2023, 1, 1).unwrap().isocalendar(), (2022, 52, 7));
         assert_eq!(Date::new(2024, 12, 30).unwrap().isocalendar(), (2025, 1, 1));
+    }
+
+    #[test]
+    fn date_from_isocalendar() {
+        assert_eq!(
+            Date::from_isocalendar(2023, 46, 2).unwrap().to_string(),
+            "2023-11-14"
+        );
+        assert_eq!(
+            Date::from_isocalendar(2020, 53, 7).unwrap().to_string(),
+            "2021-01-03"
+        );
+        assert_eq!(
+            Date::from_isocalendar(2023, 53, 1).unwrap_err().to_string(),
+            "Invalid week: 53"
+        );
+        assert_eq!(
+            Date::from_isocalendar(2023, 46, 8).unwrap_err().to_string(),
+            "Invalid day: 8 (range is [1, 7])"
+        );
+        assert_eq!(
+            Date::from_isocalendar(0, 1, 1).unwrap_err().to_string(),
+            "Year is out of range: 0"
+        );
     }
 }
