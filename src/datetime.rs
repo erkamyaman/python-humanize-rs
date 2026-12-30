@@ -187,7 +187,13 @@ impl TimeDelta {
         TimeDelta::from_micros(us)
     }
 
-    pub(crate) fn from_micros(us: i128) -> Result<TimeDelta, Error> {
+    /// `timedelta(microseconds=us)`.
+    ///
+    /// ```
+    /// use python_humanize_rs::TimeDelta;
+    /// assert_eq!(TimeDelta::from_micros(3).unwrap().microseconds(), 3);
+    /// ```
+    pub fn from_micros(us: i128) -> Result<TimeDelta, Error> {
         let days = us.div_euclid(US_PER_DAY);
         let rest = us.rem_euclid(US_PER_DAY);
         if days > i128::from(i32::MAX) || days < i128::from(i32::MIN) {
@@ -1450,5 +1456,17 @@ mod tests {
         assert_eq!(d.checked_mul(-1).unwrap().days(), -2);
         let day = TimeDelta::new(1, 0, 0).unwrap();
         assert!(day.checked_mul(2_000_000_000).is_err());
+    }
+
+    #[test]
+    fn timedelta_from_micros() {
+        let d = TimeDelta::from_micros(3).unwrap();
+        assert_eq!((d.days(), d.seconds(), d.microseconds()), (0, 0, 3));
+        let d = TimeDelta::from_micros(-1).unwrap();
+        assert_eq!(
+            (d.days(), d.seconds(), d.microseconds()),
+            (-1, 86399, 999_999)
+        );
+        assert_eq!(TimeDelta::from_micros(1_500_000).unwrap().seconds(), 1);
     }
 }
