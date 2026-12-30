@@ -495,6 +495,18 @@ impl Date {
         }
     }
 
+    /// `date.isocalendar()`: ISO year, week (1 to 53) and weekday (Monday 1 to Sunday 7).
+    ///
+    /// ```
+    /// use python_humanize_rs::Date;
+    /// assert_eq!(Date::new(2023, 11, 14).unwrap().isocalendar(), (2023, 46, 2));
+    /// ```
+    pub fn isocalendar(self) -> (i32, u32, u32) {
+        let (year, week, day) = self.iso_calendar();
+
+        (year as i32, week as u32, day as u32)
+    }
+
     /// `date.toordinal()`: 1 for January 1 of year 1.
     pub(crate) fn ordinal(self) -> i64 {
         let y = i64::from(self.year);
@@ -1603,5 +1615,15 @@ mod tests {
             Date::from_ordinal(3_652_060).unwrap_err().to_string(),
             "year 10000 is out of range"
         );
+    }
+
+    #[test]
+    fn date_isocalendar() {
+        assert_eq!(
+            Date::new(2023, 11, 14).unwrap().isocalendar(),
+            (2023, 46, 2)
+        );
+        assert_eq!(Date::new(2023, 1, 1).unwrap().isocalendar(), (2022, 52, 7));
+        assert_eq!(Date::new(2024, 12, 30).unwrap().isocalendar(), (2025, 1, 1));
     }
 }
