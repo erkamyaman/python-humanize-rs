@@ -258,6 +258,18 @@ impl TimeDelta {
     pub fn checked_add(self, other: TimeDelta) -> Result<TimeDelta, Error> {
         TimeDelta::from_micros(self.total_micros() + other.total_micros())
     }
+
+    /// `timedelta - timedelta`. Fails past 999,999,999 days, as Python's OverflowError does.
+    ///
+    /// ```
+    /// use python_humanize_rs::TimeDelta;
+    /// let a = TimeDelta::new(1, 90, 0).unwrap();
+    /// let b = TimeDelta::new(0, 7200, 0).unwrap();
+    /// assert_eq!(a.checked_sub(b).unwrap().seconds(), 22 * 3600 + 90);
+    /// ```
+    pub fn checked_sub(self, other: TimeDelta) -> Result<TimeDelta, Error> {
+        TimeDelta::from_micros(self.total_micros() - other.total_micros())
+    }
 }
 
 impl fmt::Display for TimeDelta {
@@ -1383,6 +1395,21 @@ mod tests {
                 .unwrap_err()
                 .to_string(),
             "days=1000000000; must have magnitude <= 999999999"
+        );
+    }
+
+    #[test]
+    fn timedelta_checked_sub() {
+        let a = TimeDelta::new(1, 90, 0).unwrap();
+        let b = TimeDelta::new(0, 7200, 0).unwrap();
+        let s = a.checked_sub(b).unwrap();
+        assert_eq!((s.days(), s.seconds()), (0, 22 * 3600 + 90));
+        let min = TimeDelta::new(-999_999_999, 0, 0).unwrap();
+        assert_eq!(
+            min.checked_sub(TimeDelta::new(1, 0, 0).unwrap())
+                .unwrap_err()
+                .to_string(),
+            "days=-1000000000; must have magnitude <= 999999999"
         );
     }
 }
