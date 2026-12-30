@@ -88,6 +88,17 @@ impl TimeDelta {
         TimeDelta::from_micros(i128::from(seconds) * US_PER_SEC)
     }
 
+    /// `timedelta(days=days)`.
+    ///
+    /// ```
+    /// use python_humanize_rs::TimeDelta;
+    /// assert_eq!(TimeDelta::from_days(2).unwrap().days(), 2);
+    /// assert!(TimeDelta::from_days(1_000_000_000).is_err());
+    /// ```
+    pub fn from_days(days: i64) -> Result<TimeDelta, Error> {
+        TimeDelta::new(days, 0, 0)
+    }
+
     /// `timedelta(seconds=seconds)` for a float: rounded half-even to whole microseconds, as
     /// Python does. NaN fails with `ValueError`, infinities and values past the range with
     /// `OverflowError`, with Python's messages.
@@ -1234,5 +1245,16 @@ mod tests {
             "-1 day, 23:59:59"
         );
         assert_eq!(TimeDelta::ZERO.to_string(), "0:00:00");
+    }
+
+    #[test]
+    fn timedelta_from_days() {
+        let d = TimeDelta::from_days(2).unwrap();
+        assert_eq!((d.days(), d.seconds(), d.microseconds()), (2, 0, 0));
+        assert_eq!(TimeDelta::from_days(-3).unwrap().days(), -3);
+        assert_eq!(
+            TimeDelta::from_days(1_000_000_000).unwrap_err().to_string(),
+            "days=1000000000; must have magnitude <= 999999999"
+        );
     }
 }
