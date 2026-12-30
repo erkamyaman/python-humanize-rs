@@ -608,6 +608,19 @@ impl Date {
         DateTime::from_date(self).strftime(format)
     }
 
+    /// `date + timedelta`, using only the whole days, as Python does. Fails outside years 1 to
+    /// 9999 (`OverflowError: date value out of range`).
+    ///
+    /// ```
+    /// use python_humanize_rs::{Date, TimeDelta};
+    /// let d = Date::new(2023, 11, 14).unwrap();
+    /// let delta = TimeDelta::new(2, 100, 0).unwrap();
+    /// assert_eq!(d.checked_add(delta).unwrap().to_string(), "2023-11-16");
+    /// ```
+    pub fn checked_add(self, delta: TimeDelta) -> Result<Date, Error> {
+        Date::ordinal_date(self.ordinal() + delta.days()).ok_or_else(date_out_of_range)
+    }
+
     /// `date - date`.
     fn days_between(self, other: Date) -> i64 {
         self.ordinal() - other.ordinal()
@@ -1704,5 +1717,26 @@ mod tests {
         assert_eq!(t.isoformat(), "2023-11-14T22:13:20.000123");
         let t = t.with_offset(5 * 3600 + 30 * 60).unwrap();
         assert_eq!(t.isoformat(), "2023-11-14T22:13:20.000123+05:30");
+    }
+
+    #[test]
+    fn date_checked_add() {
+        let d = Date::new(2023, 11, 14).unwrap();
+        let delta = TimeDelta::new(2, 100, 0).unwrap();
+        assert_eq!(d.checked_add(delta).unwrap().to_string(), "2023-11-16");
+        assert_eq!(
+            d.checked_add(TimeDelta::new(999_999_999, 0, 0).unwrap())
+                .unwrap_err()
+                .to_string(),
+            "date value out of range"
+        );
+        assert_eq!(
+            Date::new(1, 1, 1)
+                .unwrap()
+                .checked_add(TimeDelta::from_days(-1).unwrap())
+                .unwrap_err()
+                .to_string(),
+            "date value out of range"
+        );
     }
 }
