@@ -455,7 +455,7 @@ impl Date {
     /// assert_eq!(Date::new(2023, 11, 14).unwrap().weekday(), 1);
     /// ```
     pub fn weekday(self) -> u32 {
-        ((self.ordinal() + 6) % 7) as u32
+        ((self.to_ordinal() + 6) % 7) as u32
     }
 
     /// `date.isoweekday()`: Monday is 1, Sunday 7.
@@ -475,7 +475,8 @@ impl Date {
     /// assert_eq!(Date::new(2023, 11, 14).unwrap().to_ordinal(), 738838);
     /// ```
     pub fn to_ordinal(self) -> i64 {
-        self.ordinal()
+        let y = i64::from(self.year);
+        days_before_year(y) + days_before_month(y, self.month) + i64::from(self.day)
     }
 
     /// `date.fromordinal(n)`, failing as Python does for a day before year 1 or after year 9999.
@@ -521,9 +522,23 @@ impl Date {
     /// assert_eq!(Date::new(2023, 11, 14).unwrap().isocalendar(), (2023, 46, 2));
     /// ```
     pub fn isocalendar(self) -> (i32, u32, u32) {
-        let (year, week, day) = self.iso_calendar();
-
-        (year as i32, week as u32, day as u32)
+        let mut year = i64::from(self.year);
+        let today = self.to_ordinal();
+        let mut monday = week1_monday(year);
+        let (mut week, mut day) = (
+            (today - monday).div_euclid(7),
+            (today - monday).rem_euclid(7),
+        );
+        if week < 0 {
+            year -= 1;
+            monday = week1_monday(year);
+            week = (today - monday).div_euclid(7);
+            day = (today - monday).rem_euclid(7);
+        } else if week >= 52 && today >= week1_monday(year + 1) {
+            year += 1;
+            week = 0;
+        }
+        (year as i32, week as u32 + 1, day as u32 + 1)
     }
 
     /// `date.fromisocalendar(year, week, day)`, failing with Python's `ValueError` messages for a
@@ -551,35 +566,8 @@ impl Date {
         Date::from_ordinal(monday + i64::from(day) - 1)
     }
 
-    /// `date.toordinal()`: 1 for January 1 of year 1.
-    pub(crate) fn ordinal(self) -> i64 {
-        let y = i64::from(self.year);
-        days_before_year(y) + days_before_month(y, self.month) + i64::from(self.day)
-    }
-
     fn day_of_year(self) -> i64 {
         days_before_month(self.year.into(), self.month) + i64::from(self.day)
-    }
-
-    /// `date.isocalendar()`: ISO year, week (1 to 53) and weekday (Monday 1 to Sunday 7).
-    fn iso_calendar(self) -> (i64, i64, i64) {
-        let mut year = i64::from(self.year);
-        let today = self.ordinal();
-        let mut monday = week1_monday(year);
-        let (mut week, mut day) = (
-            (today - monday).div_euclid(7),
-            (today - monday).rem_euclid(7),
-        );
-        if week < 0 {
-            year -= 1;
-            monday = week1_monday(year);
-            week = (today - monday).div_euclid(7);
-            day = (today - monday).rem_euclid(7);
-        } else if week >= 52 && today >= week1_monday(year + 1) {
-            year += 1;
-            week = 0;
-        }
-        (year, week + 1, day + 1)
     }
 
     /// `date.strftime(format)`: the C-locale (English) output, with hours, minutes and seconds
@@ -603,12 +591,12 @@ impl Date {
     /// assert_eq!(d.checked_add(delta).unwrap().to_string(), "2023-11-16");
     /// ```
     pub fn checked_add(self, delta: TimeDelta) -> Result<Date, Error> {
-        Date::from_ordinal(self.ordinal() + delta.days()).map_err(|_| date_out_of_range())
+        Date::from_ordinal(self.to_ordinal() + delta.days()).map_err(|_| date_out_of_range())
     }
 
     /// `date - date`.
     fn days_between(self, other: Date) -> i64 {
-        self.ordinal() - other.ordinal()
+        self.to_ordinal() - other.to_ordinal()
     }
 }
 
@@ -794,7 +782,7 @@ impl DateTime {
 
     /// Microseconds of wall-clock time since 0001-01-01 00:00, ignoring the offset.
     fn local_micros(self) -> i128 {
-        i128::from(self.date.ordinal() - 1) * US_PER_DAY
+        i128::from(self.date.to_ordinal() - 1) * US_PER_DAY
             + i128::from(
                 i64::from(self.hour) * 3600 + i64::from(self.minute) * 60 + i64::from(self.second),
             ) * US_PER_SEC
@@ -898,18 +886,7 @@ impl DateTime {
     /// assert_eq!(t.isoformat(), "2023-11-14T22:13:20.000123");
     /// ```
     pub fn isoformat(self) -> String {
-        let mut out = format!(
-            "{}T{:02}:{:02}:{:02}",
-            self.date, self.hour, self.minute, self.second
-        );
-        if self.microsecond != 0 {
-            out.push_str(&format!(".{:06}", self.microsecond));
-        }
-        if let Some(offset) = self.offset {
-            out.push_str(&offset_text(offset, ":"));
-        }
-
-        out
+        self.to_string().replacen(' ', "T", 1)
     }
 
     pub(crate) fn strftime_on(self, local_offset: i32, format: &str) -> String {
@@ -1005,8 +982,8 @@ impl DateTime {
             'e' => Field::Number(day.into(), 2, ' '),
             'f' => Field::Number(self.microsecond.into(), 6, '0'),
             'F' => Field::Text(date.to_string()),
-            'g' => two(date.iso_calendar().0 % 100),
-            'G' => Field::Number(date.iso_calendar().0, 4, '0'),
+            'g' => two((date.isocalendar().0 % 100).into()),
+            'G' => Field::Number(date.isocalendar().0.into(), 4, '0'),
             'H' => two(hour.into()),
             'I' => two(hour12.into()),
             'j' => Field::Number(date.day_of_year(), 3, '0'),
@@ -1020,7 +997,7 @@ impl DateTime {
             'r' => Field::Text(format!("{hour12:02}:{minute:02}:{second:02} {half}")),
             'R' => Field::Text(format!("{hour:02}:{minute:02}")),
             's' => {
-                let days = date.ordinal() - UNIX_EPOCH_ORDINAL;
+                let days = date.to_ordinal() - UNIX_EPOCH_ORDINAL;
                 let clock = i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second);
                 Field::Number(days * 86_400 + clock - i64::from(local_offset), 1, '0')
             }
@@ -1029,7 +1006,7 @@ impl DateTime {
             'T' | 'X' => Field::Text(format!("{hour:02}:{minute:02}:{second:02}")),
             'u' => Field::Number(weekday as i64 + 1, 1, '0'),
             'U' => week((weekday + 1) % 7),
-            'V' => two(date.iso_calendar().1),
+            'V' => two(date.isocalendar().1.into()),
             'w' => Field::Number((weekday as i64 + 1) % 7, 1, '0'),
             'W' => week(weekday),
             'y' => two(i64::from(year % 100)),
@@ -1244,10 +1221,13 @@ mod tests {
     #[test]
     fn ordinals_round_trip() {
         for n in [1, 59, 60, 365, 366, 719_163, 738_838, MAX_ORDINAL] {
-            assert_eq!(Date::from_ordinal(n).unwrap().ordinal(), n);
+            assert_eq!(Date::from_ordinal(n).unwrap().to_ordinal(), n);
         }
-        assert_eq!(Date::new(1970, 1, 1).unwrap().ordinal(), UNIX_EPOCH_ORDINAL);
-        assert_eq!(Date::new(9999, 12, 31).unwrap().ordinal(), MAX_ORDINAL);
+        assert_eq!(
+            Date::new(1970, 1, 1).unwrap().to_ordinal(),
+            UNIX_EPOCH_ORDINAL
+        );
+        assert_eq!(Date::new(9999, 12, 31).unwrap().to_ordinal(), MAX_ORDINAL);
     }
 
     #[test]

@@ -529,7 +529,7 @@ impl Locale {
         let Some((date, today)) = date_and_today(value, options.now, options.local_offset) else {
             return day_text(value);
         };
-        match date.ordinal() - today {
+        match date.to_ordinal() - today {
             0 => self.gettext("today").into(),
             1 => self.gettext("tomorrow").into(),
             -1 => self.gettext("yesterday").into(),
@@ -554,7 +554,7 @@ impl Locale {
         let Some((date, today)) = date_and_today(value, options.now, options.local_offset) else {
             return day_text(value);
         };
-        let far = (date.ordinal() - today).abs() as f64 >= 5.0 * 365.0 / 12.0;
+        let far = (date.to_ordinal() - today).abs() as f64 >= 5.0 * 365.0 / 12.0;
         let day_options = NaturalDayOptions {
             format: if far { "%b %d %Y" } else { "%b %d" }.into(),
             now: options.now,
@@ -726,7 +726,7 @@ fn date_and_today(value: Day, now: Option<DateTime>, local: i32) -> Option<(Date
         Day::DateTime(t) => (t.date(), t.offset()),
     };
     let today = now.date_at_offset(offset.unwrap_or(local), local)?;
-    Some((date, today.ordinal()))
+    Some((date, today.to_ordinal()))
 }
 
 fn day_text(value: Day) -> String {
