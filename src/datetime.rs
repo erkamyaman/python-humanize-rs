@@ -182,6 +182,32 @@ impl TimeDelta {
     }
 }
 
+impl fmt::Display for TimeDelta {
+    /// `str(timedelta)`: `H:MM:SS` with days in front when there are any (`1 day, 0:01:30`).
+    ///
+    /// ```
+    /// use python_humanize_rs::TimeDelta;
+    /// assert_eq!(TimeDelta::new(1, 90, 0).unwrap().to_string(), "1 day, 0:01:30");
+    /// assert_eq!(TimeDelta::from_secs(5).unwrap().to_string(), "0:00:05");
+    /// ```
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mm = self.seconds / 60;
+        let ss = self.seconds % 60;
+        let hh = mm / 60;
+        let mm = mm % 60;
+        let mut clock = format!("{hh}:{mm:02}:{ss:02}");
+        if self.microseconds != 0 {
+            clock = format!("{clock}.{:06}", self.microseconds);
+        }
+        if self.days == 0 {
+            return f.write_str(&clock);
+        }
+        let unit = if self.days.abs() == 1 { "day" } else { "days" };
+
+        write!(f, "{} {unit}, {clock}", self.days)
+    }
+}
+
 fn c_int_overflow() -> Error {
     Error::Overflow("Python int too large to convert to C int".into())
 }
@@ -1182,5 +1208,31 @@ mod tests {
                 format!("Invalid isoformat string: '{s}'")
             );
         }
+    }
+
+    #[test]
+    fn timedelta_display() {
+        assert_eq!(
+            TimeDelta::new(1, 90, 0).unwrap().to_string(),
+            "1 day, 0:01:30"
+        );
+        assert_eq!(TimeDelta::from_secs(5).unwrap().to_string(), "0:00:05");
+        assert_eq!(
+            TimeDelta::new(2, 0, 0).unwrap().to_string(),
+            "2 days, 0:00:00"
+        );
+        assert_eq!(
+            TimeDelta::new(0, 0, 3).unwrap().to_string(),
+            "0:00:00.000003"
+        );
+        assert_eq!(
+            TimeDelta::new(-1, 5, 0).unwrap().to_string(),
+            "-1 day, 0:00:05"
+        );
+        assert_eq!(
+            TimeDelta::from_secs(-1).unwrap().to_string(),
+            "-1 day, 23:59:59"
+        );
+        assert_eq!(TimeDelta::ZERO.to_string(), "0:00:00");
     }
 }
