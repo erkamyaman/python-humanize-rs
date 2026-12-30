@@ -786,6 +786,29 @@ impl DateTime {
         self.strftime_on(0, format)
     }
 
+    /// `datetime.isoformat()`: `YYYY-MM-DDTHH:MM:SS`, then `.ffffff` when there are microseconds
+    /// and the offset when there is one.
+    ///
+    /// ```
+    /// use python_humanize_rs::DateTime;
+    /// let t = DateTime::new(2023, 11, 14, 22, 13, 20, 123).unwrap();
+    /// assert_eq!(t.isoformat(), "2023-11-14T22:13:20.000123");
+    /// ```
+    pub fn isoformat(self) -> String {
+        let mut out = format!(
+            "{}T{:02}:{:02}:{:02}",
+            self.date, self.hour, self.minute, self.second
+        );
+        if self.microsecond != 0 {
+            out.push_str(&format!(".{:06}", self.microsecond));
+        }
+        if let Some(offset) = self.offset {
+            out.push_str(&offset_text(offset, ":"));
+        }
+
+        out
+    }
+
     pub(crate) fn strftime_on(self, local_offset: i32, format: &str) -> String {
         let mut out = String::with_capacity(format.len() + 16);
         let mut chars = format.chars();
@@ -1450,5 +1473,16 @@ mod tests {
         assert_eq!(d.checked_mul(-1).unwrap().days(), -2);
         let day = TimeDelta::new(1, 0, 0).unwrap();
         assert!(day.checked_mul(2_000_000_000).is_err());
+    }
+
+    #[test]
+    fn datetime_isoformat() {
+        let t = DateTime::new(2023, 11, 14, 22, 13, 20, 0).unwrap();
+        assert_eq!(t.isoformat(), "2023-11-14T22:13:20");
+        assert_eq!(t.to_string(), "2023-11-14 22:13:20");
+        let t = DateTime::new(2023, 11, 14, 22, 13, 20, 123).unwrap();
+        assert_eq!(t.isoformat(), "2023-11-14T22:13:20.000123");
+        let t = t.with_offset(5 * 3600 + 30 * 60).unwrap();
+        assert_eq!(t.isoformat(), "2023-11-14T22:13:20.000123+05:30");
     }
 }
