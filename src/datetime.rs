@@ -526,25 +526,29 @@ impl Date {
         (year as i32, week as u32, day as u32)
     }
 
-    /// `date.fromisocalendar(year, week, day)`.
+    /// `date.fromisocalendar(year, week, day)`, failing with Python's `ValueError` messages for a
+    /// week or a day that does not exist.
     ///
     /// ```
     /// use python_humanize_rs::Date;
     /// assert_eq!(Date::from_isocalendar(2023, 46, 2).unwrap().to_string(), "2023-11-14");
     /// ```
-    pub fn from_isocalendar(year: i32, week: i32, day: i32) -> Result<Date, Error> {
+    pub fn from_isocalendar(year: i32, week: u32, day: u32) -> Result<Date, Error> {
         if !(1..=9999).contains(&year) {
             return Err(Error::InvalidValue(format!("Year is out of range: {year}")));
         }
-        if day < 1 || day > 7 {
+        let first = week1_monday(year.into());
+        let monday = first + (i64::from(week) - 1) * 7;
+        if !(first..week1_monday(i64::from(year) + 1)).contains(&monday) {
+            return Err(Error::InvalidValue(format!("Invalid week: {week}")));
+        }
+        if !(1..=7).contains(&day) {
             return Err(Error::InvalidValue(format!(
                 "Invalid day: {day} (range is [1, 7])"
             )));
         }
-        match Date::from_iso_calendar(year.into(), week.into(), day.into()) {
-            Some(d) => Ok(d),
-            None => Err(Error::InvalidValue(format!("Invalid week: {week}"))),
-        }
+
+        Date::from_ordinal(monday + i64::from(day) - 1)
     }
 
     /// `date.toordinal()`: 1 for January 1 of year 1.
@@ -576,12 +580,6 @@ impl Date {
             week = 0;
         }
         (year, week + 1, day + 1)
-    }
-
-    /// `date.fromisocalendar(year, week, day)`, `None` for a day that does not exist.
-    fn from_iso_calendar(year: i64, week: i64, day: i64) -> Option<Date> {
-        let date = Date::from_ordinal(week1_monday(year) + (week - 1) * 7 + day - 1).ok()?;
-        (date.iso_calendar() == (year, week, day)).then_some(date)
     }
 
     /// `date.strftime(format)`: the C-locale (English) output, with hours, minutes and seconds
@@ -1165,7 +1163,7 @@ fn iso_date(s: &str) -> Option<([u32; 3], &str)> {
 
 fn week_date(year: u32, week: [u8; 2], day: u8) -> Option<[u32; 3]> {
     let (week, day) = (digits(&week)?, digits(&[day])?);
-    let date = Date::from_iso_calendar(year.into(), week.into(), day.into())?;
+    let date = Date::from_isocalendar(year as i32, week, day).ok()?;
     Some([date.year as u32, date.month(), date.day()])
 }
 
@@ -1756,6 +1754,34 @@ mod tests {
             Date::from_isocalendar(0, 1, 1).unwrap_err().to_string(),
             "Year is out of range: 0"
         );
+    }
+
+    #[test]
+    fn date_from_isocalendar_checks_in_order() {
+        for (year, week, day, message) in [
+            (10_000, 54, 8, "Year is out of range: 10000"),
+            (2023, 54, 8, "Invalid week: 54"),
+            (2023, 53, 0, "Invalid week: 53"),
+            (2023, 0, 0, "Invalid week: 0"),
+            (2020, 53, 0, "Invalid day: 0 (range is [1, 7])"),
+            (9999, 52, 6, "year 10000 is out of range"),
+        ] {
+            assert_eq!(
+                Date::from_isocalendar(year, week, day)
+                    .unwrap_err()
+                    .to_string(),
+                message
+            );
+        }
+    }
+
+    #[test]
+    fn date_isocalendar_round_trip() {
+        for (year, month, day) in [(1, 1, 1), (2020, 12, 31), (2021, 1, 3), (9999, 12, 31)] {
+            let d = Date::new(year, month, day).unwrap();
+            let (year, week, day) = d.isocalendar();
+            assert_eq!(Date::from_isocalendar(year, week, day).unwrap(), d);
+        }
     }
 
     #[test]
