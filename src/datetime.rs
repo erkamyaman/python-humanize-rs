@@ -423,6 +423,22 @@ impl Date {
         ((self.ordinal() + 6) % 7) as u32
     }
 
+    /// `date.fromordinal(n)`, failing as Python does for a day before year 1 or after year 9999.
+    ///
+    /// ```
+    /// use python_humanize_rs::Date;
+    /// assert_eq!(Date::from_ordinal(738838).unwrap().to_string(), "2023-11-14");
+    /// ```
+    pub fn from_ordinal(n: i64) -> Result<Date, Error> {
+        if n < 1 {
+            return Err(Error::InvalidValue("ordinal must be >= 1".into()));
+        }
+        match Date::ordinal_date(n) {
+            Some(d) => Ok(d),
+            None => Err(Error::InvalidValue("year 10000 is out of range".into())),
+        }
+    }
+
     /// `date.toordinal()`: 1 for January 1 of year 1.
     pub(crate) fn ordinal(self) -> i64 {
         let y = i64::from(self.year);
@@ -430,7 +446,7 @@ impl Date {
     }
 
     /// `date.fromordinal(n)`, `None` outside years 1 to 9999.
-    pub(crate) fn from_ordinal(n: i64) -> Option<Date> {
+    fn ordinal_date(n: i64) -> Option<Date> {
         if !(1..=MAX_ORDINAL).contains(&n) {
             return None;
         }
@@ -488,7 +504,7 @@ impl Date {
 
     /// `date.fromisocalendar(year, week, day)`, `None` for a day that does not exist.
     fn from_iso_calendar(year: i64, week: i64, day: i64) -> Option<Date> {
-        let date = Date::from_ordinal(week1_monday(year) + (week - 1) * 7 + day - 1)?;
+        let date = Date::ordinal_date(week1_monday(year) + (week - 1) * 7 + day - 1)?;
         (date.iso_calendar() == (year, week, day)).then_some(date)
     }
 
@@ -716,7 +732,7 @@ impl DateTime {
 
     fn from_local_micros(us: i128, offset: Option<i32>) -> Option<DateTime> {
         let ordinal = us.div_euclid(US_PER_DAY) + 1;
-        let date = Date::from_ordinal(i64::try_from(ordinal).ok()?)?;
+        let date = Date::ordinal_date(i64::try_from(ordinal).ok()?)?;
         let rest = us.rem_euclid(US_PER_DAY);
         let secs = (rest / US_PER_SEC) as u32;
         Some(DateTime {
@@ -1116,7 +1132,7 @@ mod tests {
     #[test]
     fn ordinals_round_trip() {
         for n in [1, 59, 60, 365, 366, 719_163, 738_838, MAX_ORDINAL] {
-            assert_eq!(Date::from_ordinal(n).unwrap().ordinal(), n);
+            assert_eq!(Date::ordinal_date(n).unwrap().ordinal(), n);
         }
         assert_eq!(Date::new(1970, 1, 1).unwrap().ordinal(), UNIX_EPOCH_ORDINAL);
         assert_eq!(Date::new(9999, 12, 31).unwrap().ordinal(), MAX_ORDINAL);
@@ -1450,5 +1466,22 @@ mod tests {
         assert_eq!(d.checked_mul(-1).unwrap().days(), -2);
         let day = TimeDelta::new(1, 0, 0).unwrap();
         assert!(day.checked_mul(2_000_000_000).is_err());
+    }
+
+    #[test]
+    fn date_from_ordinal_public() {
+        assert_eq!(Date::from_ordinal(1).unwrap().to_string(), "0001-01-01");
+        assert_eq!(
+            Date::from_ordinal(738838).unwrap().to_string(),
+            "2023-11-14"
+        );
+        assert_eq!(
+            Date::from_ordinal(0).unwrap_err().to_string(),
+            "ordinal must be >= 1"
+        );
+        assert_eq!(
+            Date::from_ordinal(3_652_060).unwrap_err().to_string(),
+            "year 10000 is out of range"
+        );
     }
 }
