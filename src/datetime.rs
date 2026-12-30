@@ -424,6 +424,16 @@ impl Date {
     }
 
     /// `date.toordinal()`: 1 for January 1 of year 1.
+    ///
+    /// ```
+    /// use python_humanize_rs::Date;
+    /// assert_eq!(Date::new(2023, 11, 14).unwrap().to_ordinal(), 738838);
+    /// ```
+    pub fn to_ordinal(self) -> i64 {
+        self.ordinal()
+    }
+
+    /// `date.toordinal()`: 1 for January 1 of year 1.
     pub(crate) fn ordinal(self) -> i64 {
         let y = i64::from(self.year);
         days_before_year(y) + days_before_month(y, self.month) + i64::from(self.day)
@@ -1450,5 +1460,12 @@ mod tests {
         assert_eq!(d.checked_mul(-1).unwrap().days(), -2);
         let day = TimeDelta::new(1, 0, 0).unwrap();
         assert!(day.checked_mul(2_000_000_000).is_err());
+    }
+
+    #[test]
+    fn date_to_ordinal() {
+        assert_eq!(Date::new(1, 1, 1).unwrap().to_ordinal(), 1);
+        assert_eq!(Date::new(2023, 11, 14).unwrap().to_ordinal(), 738838);
+        assert_eq!(Date::new(9999, 12, 31).unwrap().to_ordinal(), 3_652_059);
     }
 }
