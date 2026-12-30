@@ -12,7 +12,6 @@ use crate::Error;
 const US_PER_SEC: i128 = 1_000_000;
 const US_PER_DAY: i128 = 86_400 * US_PER_SEC;
 const MAX_DAYS: i64 = 999_999_999;
-const MAX_ORDINAL: i64 = 3_652_059;
 const UNIX_EPOCH_ORDINAL: i64 = 719_163;
 
 const DAYS: [&str; 7] = [
@@ -486,13 +485,33 @@ impl Date {
     /// assert_eq!(Date::from_ordinal(738838).unwrap().to_string(), "2023-11-14");
     /// ```
     pub fn from_ordinal(n: i64) -> Result<Date, Error> {
+        if i32::try_from(n).is_err() {
+            let bound = if n < 0 {
+                "less than minimum"
+            } else {
+                "greater than maximum"
+            };
+            return Err(Error::Overflow(format!("signed integer is {bound}")));
+        }
         if n < 1 {
             return Err(Error::InvalidValue("ordinal must be >= 1".into()));
         }
-        match Date::ordinal_date(n) {
-            Some(d) => Ok(d),
-            None => Err(Error::InvalidValue("year 10000 is out of range".into())),
+        let n = n - 1;
+        let (n400, n) = (n / 146_097, n % 146_097);
+        let (n100, n) = (n / 36_524, n % 36_524);
+        let (n4, n) = (n / 1_461, n % 1_461);
+        let (n1, n) = (n / 365, n % 365);
+        let year = n400 * 400 + n100 * 100 + n4 * 4 + n1 + 1;
+        if n1 == 4 || n100 == 4 {
+            return Date::new(year as i32 - 1, 12, 31);
         }
+        let mut rest = n;
+        let mut month = 1u8;
+        while rest >= i64::from(days_in_month(year, month)) {
+            rest -= i64::from(days_in_month(year, month));
+            month += 1;
+        }
+        Date::new(year as i32, month.into(), rest as u32 + 1)
     }
 
     /// `date.isocalendar()`: ISO year, week (1 to 53) and weekday (Monday 1 to Sunday 7).
@@ -534,38 +553,6 @@ impl Date {
         days_before_year(y) + days_before_month(y, self.month) + i64::from(self.day)
     }
 
-    /// `date.fromordinal(n)`, `None` outside years 1 to 9999.
-    fn ordinal_date(n: i64) -> Option<Date> {
-        if !(1..=MAX_ORDINAL).contains(&n) {
-            return None;
-        }
-        let n = n - 1;
-        let (n400, n) = (n / 146_097, n % 146_097);
-        let (n100, n) = (n / 36_524, n % 36_524);
-        let (n4, n) = (n / 1_461, n % 1_461);
-        let (n1, n) = (n / 365, n % 365);
-        let mut year = n400 * 400 + n100 * 100 + n4 * 4 + n1 + 1;
-        if n1 == 4 || n100 == 4 {
-            year -= 1;
-            return Some(Date {
-                year: year as i32,
-                month: 12,
-                day: 31,
-            });
-        }
-        let mut rest = n;
-        let mut month = 1u8;
-        while rest >= i64::from(days_in_month(year, month)) {
-            rest -= i64::from(days_in_month(year, month));
-            month += 1;
-        }
-        Some(Date {
-            year: year as i32,
-            month,
-            day: rest as u8 + 1,
-        })
-    }
-
     fn day_of_year(self) -> i64 {
         days_before_month(self.year.into(), self.month) + i64::from(self.day)
     }
@@ -593,7 +580,7 @@ impl Date {
 
     /// `date.fromisocalendar(year, week, day)`, `None` for a day that does not exist.
     fn from_iso_calendar(year: i64, week: i64, day: i64) -> Option<Date> {
-        let date = Date::ordinal_date(week1_monday(year) + (week - 1) * 7 + day - 1)?;
+        let date = Date::from_ordinal(week1_monday(year) + (week - 1) * 7 + day - 1).ok()?;
         (date.iso_calendar() == (year, week, day)).then_some(date)
     }
 
@@ -618,7 +605,7 @@ impl Date {
     /// assert_eq!(d.checked_add(delta).unwrap().to_string(), "2023-11-16");
     /// ```
     pub fn checked_add(self, delta: TimeDelta) -> Result<Date, Error> {
-        Date::ordinal_date(self.ordinal() + delta.days()).ok_or_else(date_out_of_range)
+        Date::from_ordinal(self.ordinal() + delta.days()).map_err(|_| date_out_of_range())
     }
 
     /// `date - date`.
@@ -834,7 +821,7 @@ impl DateTime {
 
     fn from_local_micros(us: i128, offset: Option<i32>) -> Option<DateTime> {
         let ordinal = us.div_euclid(US_PER_DAY) + 1;
-        let date = Date::ordinal_date(i64::try_from(ordinal).ok()?)?;
+        let date = Date::from_ordinal(i64::try_from(ordinal).ok()?).ok()?;
         let rest = us.rem_euclid(US_PER_DAY);
         let secs = (rest / US_PER_SEC) as u32;
         Some(DateTime {
@@ -1254,10 +1241,12 @@ fn takes_modifier(code: char, modifier: Option<char>) -> bool {
 mod tests {
     use super::*;
 
+    const MAX_ORDINAL: i64 = 3_652_059;
+
     #[test]
     fn ordinals_round_trip() {
         for n in [1, 59, 60, 365, 366, 719_163, 738_838, MAX_ORDINAL] {
-            assert_eq!(Date::ordinal_date(n).unwrap().ordinal(), n);
+            assert_eq!(Date::from_ordinal(n).unwrap().ordinal(), n);
         }
         assert_eq!(Date::new(1970, 1, 1).unwrap().ordinal(), UNIX_EPOCH_ORDINAL);
         assert_eq!(Date::new(9999, 12, 31).unwrap().ordinal(), MAX_ORDINAL);
@@ -1683,7 +1672,7 @@ mod tests {
     }
 
     #[test]
-    fn date_from_ordinal_public() {
+    fn date_from_ordinal() {
         assert_eq!(Date::from_ordinal(1).unwrap().to_string(), "0001-01-01");
         assert_eq!(
             Date::from_ordinal(738838).unwrap().to_string(),
@@ -1697,6 +1686,42 @@ mod tests {
             Date::from_ordinal(3_652_060).unwrap_err().to_string(),
             "year 10000 is out of range"
         );
+    }
+
+    #[test]
+    fn date_from_ordinal_far_away() {
+        for (n, exception, message) in [
+            (3_652_425, "ValueError", "year 10000 is out of range"),
+            (3_652_426, "ValueError", "year 10001 is out of range"),
+            (2_147_483_647, "ValueError", "year 5879611 is out of range"),
+            (-2_147_483_648, "ValueError", "ordinal must be >= 1"),
+            (
+                2_147_483_648,
+                "OverflowError",
+                "signed integer is greater than maximum",
+            ),
+            (
+                -2_147_483_649,
+                "OverflowError",
+                "signed integer is less than minimum",
+            ),
+            (
+                i64::MAX,
+                "OverflowError",
+                "signed integer is greater than maximum",
+            ),
+            (
+                i64::MIN,
+                "OverflowError",
+                "signed integer is less than minimum",
+            ),
+        ] {
+            let e = Date::from_ordinal(n).unwrap_err();
+            assert_eq!(
+                (e.python_exception(), e.to_string().as_str()),
+                (exception, message)
+            );
+        }
     }
 
     #[test]
