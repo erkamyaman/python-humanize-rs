@@ -423,6 +423,16 @@ impl Date {
         ((self.ordinal() + 6) % 7) as u32
     }
 
+    /// `date.isoweekday()`: Monday is 1, Sunday 7.
+    ///
+    /// ```
+    /// use python_humanize_rs::Date;
+    /// assert_eq!(Date::new(2023, 11, 14).unwrap().isoweekday(), 2);
+    /// ```
+    pub fn isoweekday(self) -> u32 {
+        self.weekday() + 1
+    }
+
     /// `date.toordinal()`: 1 for January 1 of year 1.
     pub(crate) fn ordinal(self) -> i64 {
         let y = i64::from(self.year);
@@ -1450,5 +1460,13 @@ mod tests {
         assert_eq!(d.checked_mul(-1).unwrap().days(), -2);
         let day = TimeDelta::new(1, 0, 0).unwrap();
         assert!(day.checked_mul(2_000_000_000).is_err());
+    }
+
+    #[test]
+    fn date_isoweekday() {
+        assert_eq!(Date::new(2023, 11, 13).unwrap().isoweekday(), 1);
+        assert_eq!(Date::new(2023, 11, 14).unwrap().isoweekday(), 2);
+        assert_eq!(Date::new(2023, 11, 19).unwrap().isoweekday(), 7);
+        assert_eq!(Date::new(2023, 11, 14).unwrap().weekday(), 1);
     }
 }
