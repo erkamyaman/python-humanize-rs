@@ -320,10 +320,7 @@ impl TimeDelta {
     /// ```
     pub fn checked_div(self, n: i64) -> Result<TimeDelta, Error> {
         if n == 0 {
-            return Err(Error::InvalidFormat {
-                exception: "ZeroDivisionError",
-                message: "integer division or modulo by zero".into(),
-            });
+            return Err(Error::DivisionByZero);
         }
 
         let n = i128::from(n);
@@ -1634,6 +1631,10 @@ mod tests {
         assert_eq!(
             d.checked_div(0).unwrap_err().python_exception(),
             "ZeroDivisionError"
+        );
+        assert_eq!(
+            d.checked_div(0).unwrap_err().to_string(),
+            "integer division or modulo by zero"
         );
         assert_eq!(
             TimeDelta::from_micros(5)

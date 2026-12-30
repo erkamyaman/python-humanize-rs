@@ -30,6 +30,8 @@ pub enum Error {
     InvalidValue(String),
     /// A NaN where humanize needs a whole number (Python raises `ValueError`).
     NanToInteger,
+    /// A timedelta divided by zero (Python raises `ZeroDivisionError`).
+    DivisionByZero,
 }
 
 impl Error {
@@ -44,6 +46,7 @@ impl Error {
             | Error::InvalidValue(_)
             | Error::NanToInteger => "ValueError",
             Error::Overflow(_) => "OverflowError",
+            Error::DivisionByZero => "ZeroDivisionError",
         }
     }
 }
@@ -64,6 +67,7 @@ impl fmt::Display for Error {
             }
             Error::Overflow(message) | Error::InvalidValue(message) => f.write_str(message),
             Error::NanToInteger => f.write_str("cannot convert float NaN to integer"),
+            Error::DivisionByZero => f.write_str("integer division or modulo by zero"),
         }
     }
 }
