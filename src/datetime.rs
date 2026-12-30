@@ -310,8 +310,8 @@ impl TimeDelta {
         TimeDelta::from_micros(-self.total_micros())
     }
 
-    /// `timedelta // n` for a whole number. Fails with Python's ZeroDivisionError when `n` is
-    /// zero, and OverflowError past 999,999,999 days.
+    /// `timedelta // n` for a whole number, rounded down to a whole microsecond. Fails with
+    /// Python's ZeroDivisionError when `n` is zero, and OverflowError past 999,999,999 days.
     ///
     /// ```
     /// use python_humanize_rs::TimeDelta;
@@ -326,7 +326,10 @@ impl TimeDelta {
             });
         }
 
-        TimeDelta::from_micros(self.total_micros().div_euclid(i128::from(n)))
+        let n = i128::from(n);
+        let us = self.total_micros() * n.signum();
+
+        TimeDelta::from_micros(us.div_euclid(n.abs()))
     }
 }
 
@@ -1640,6 +1643,27 @@ mod tests {
                 .microseconds(),
             2
         );
+    }
+
+    #[test]
+    fn timedelta_checked_div_rounds_down() {
+        for (us, n, floor) in [
+            (5, 2, 2),
+            (-5, 2, -3),
+            (5, -2, -3),
+            (-5, -2, 2),
+            (6, -2, -3),
+        ] {
+            let d = TimeDelta::from_micros(us).unwrap();
+            assert_eq!(
+                d.checked_div(n).unwrap(),
+                TimeDelta::from_micros(floor).unwrap(),
+                "{us} // {n}"
+            );
+        }
+        let least = TimeDelta::from_days(-999_999_999).unwrap();
+        assert_eq!(least.checked_div(-1).unwrap().days(), 999_999_999);
+        assert_eq!(least.checked_div(i64::MIN).unwrap().microseconds(), 9);
     }
 
     #[test]
