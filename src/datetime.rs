@@ -227,6 +227,16 @@ impl TimeDelta {
         self.microseconds
     }
 
+    /// `timedelta.total_seconds()`: the whole duration as a float.
+    ///
+    /// ```
+    /// use python_humanize_rs::TimeDelta;
+    /// assert_eq!(TimeDelta::new(1, 90, 0).unwrap().total_seconds(), 86490.0);
+    /// ```
+    pub fn total_seconds(self) -> f64 {
+        self.total_micros() as f64 / 1e6
+    }
+
     /// `abs(delta)`: the same duration, never negative.
     ///
     /// ```
@@ -1340,5 +1350,13 @@ mod tests {
             (-1, 86397, 500_000)
         );
         assert_eq!(TimeDelta::from_millis(0).unwrap(), TimeDelta::ZERO);
+    }
+
+    #[test]
+    fn timedelta_total_seconds() {
+        assert_eq!(TimeDelta::new(1, 90, 0).unwrap().total_seconds(), 86490.0);
+        assert_eq!(TimeDelta::from_secs(5).unwrap().total_seconds(), 5.0);
+        assert_eq!(TimeDelta::new(0, 0, 3).unwrap().total_seconds(), 3e-6);
+        assert_eq!(TimeDelta::from_secs(-1).unwrap().total_seconds(), -1.0);
     }
 }
