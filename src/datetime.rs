@@ -292,6 +292,25 @@ impl TimeDelta {
 
         TimeDelta::from_micros(us)
     }
+
+    /// `timedelta // n` for a whole number. Fails with Python's ZeroDivisionError when `n` is
+    /// zero, and OverflowError past 999,999,999 days.
+    ///
+    /// ```
+    /// use python_humanize_rs::TimeDelta;
+    /// let d = TimeDelta::new(1, 90, 0).unwrap();
+    /// assert_eq!(d.checked_div(2).unwrap().seconds(), 12 * 3600 + 45);
+    /// ```
+    pub fn checked_div(self, n: i64) -> Result<TimeDelta, Error> {
+        if n == 0 {
+            return Err(Error::InvalidFormat {
+                exception: "ZeroDivisionError",
+                message: "integer division or modulo by zero".into(),
+            });
+        }
+
+        TimeDelta::from_micros(self.total_micros().div_euclid(i128::from(n)))
+    }
 }
 
 impl fmt::Display for TimeDelta {
@@ -1450,5 +1469,26 @@ mod tests {
         assert_eq!(d.checked_mul(-1).unwrap().days(), -2);
         let day = TimeDelta::new(1, 0, 0).unwrap();
         assert!(day.checked_mul(2_000_000_000).is_err());
+    }
+
+    #[test]
+    fn timedelta_checked_div() {
+        let d = TimeDelta::new(1, 90, 0).unwrap();
+        let half = d.checked_div(2).unwrap();
+        assert_eq!((half.days(), half.seconds()), (0, 12 * 3600 + 45));
+        let n = d.checked_div(-2).unwrap();
+        assert_eq!((n.days(), n.seconds()), (-1, 11 * 3600 + 59 * 60 + 15));
+        assert_eq!(
+            d.checked_div(0).unwrap_err().python_exception(),
+            "ZeroDivisionError"
+        );
+        assert_eq!(
+            TimeDelta::from_micros(5)
+                .unwrap()
+                .checked_div(2)
+                .unwrap()
+                .microseconds(),
+            2
+        );
     }
 }
